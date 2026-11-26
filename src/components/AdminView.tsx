@@ -1,6 +1,7 @@
 import dayjs from 'dayjs';
 import ApprovalInbox from './ApprovalInbox';
 import SignupApprovals from './SignupApprovals';
+import OwnerSignupInbox from './OwnerSignupInbox';
 import AttendanceRequestInbox from './AttendanceRequestInbox';
 import ClockCard from './ClockCard';
 import StatusBar from './StatusBar';
@@ -31,6 +32,8 @@ export default function AdminView() {
         <SettlementApprovalInbox />
         <AttendanceRequestInbox />
         {/* 가입 승인은 대기 건이 있을 때만 나타난다 — 없으면 자리를 차지하지 않는다 */}
+        {/* 상사 개설 신청 — 승인 버튼은 없다. 데이터 분리가 끝나기 전엔 전화로 연다. */}
+        <OwnerSignupInbox />
         <SignupApprovals />
         <ApprovalInbox />
         {/* 공지가 안 오면 여기서 한 줄 보내 본다 — 실패는 로그에만 남아 한참 뒤에야 안다 */}
