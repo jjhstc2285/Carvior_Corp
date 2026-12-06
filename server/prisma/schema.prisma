@@ -1824,7 +1824,20 @@ model OwnerSignupRequest {
   ownerName String @db.VarChar(30) // 대표자 성함
   phone     String @db.VarChar(20) // 연락처 — 결국 전화로 여는 일이라 제일 중요하다
   bizNumber String @default("") @db.VarChar(20) // 사업자등록번호
-  email     String @default("") @db.VarChar(120)
+
+  /// 세금계산서 받을 이메일.
+  ///
+  /// 프로그램은 무료지만 검차는 돈을 받는다. 청구서를 보낼 곳을 개설 때 같이 받아 두지
+  /// 않으면 첫 검차가 끝난 뒤에 다시 전화해서 물어야 한다.
+  taxEmail String @default("") @db.VarChar(120)
+
+  /// 사업자등록증 파일의 **키**. 공개 주소가 아니다.
+  ///
+  /// 사업자등록증에는 대표자 성명·주소·등록번호가 같이 찍혀 있다. 차량 사진처럼
+  /// 공개 주소로 두면 주소를 아는 누구나 열 수 있어서, 관리자가 로그인한 상태로
+  /// 서버에 물어볼 때만 서버가 내용을 내준다(GET /auth/owner-signups/:id/license).
+  bizLicenseKey String @default("") @db.VarChar(300)
+
   region    String @default("") @db.VarChar(40) // 어디 단지인지
   headcount String @default("") @db.VarChar(20) // 직원 수 — 규모를 알아야 준비할 게 보인다
   memo      String @default("") @db.VarChar(500) // 하고 싶은 말

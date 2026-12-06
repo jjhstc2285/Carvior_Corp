@@ -1,8 +1,8 @@
 import { Injectable, InternalServerErrorException, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { DeleteObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { randomUUID } from 'node:crypto';
-import { mkdir, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 
 /**
@@ -32,6 +32,13 @@ export class StorageService {
   private readonly prefix: string;
   /** 로컬 폴백용 — 기존 UPLOAD_DIR 과 같은 값 */
   private readonly localDir: string;
+  /**
+   * 공개하지 않을 파일의 로컬 폴백 자리.
+   *
+   * ⚠ localDir(=UPLOAD_DIR) 안에 두면 안 된다. 그 폴더는 Apache가 /uploads 로 그대로
+   *   내주고 있어서, 사업자등록증을 거기 쓰면 주소만 알면 누구나 열 수 있다.
+   */
+  private readonly privateDir: string;
 
   constructor(config: ConfigService) {
     this.bucket = config.get<string>('AWS_S3_BUCKET_NAME', '');
@@ -42,6 +49,7 @@ export class StorageService {
     // 빈 이름 폴더가 하나 생긴다(콘솔에서 보면 이름 없는 칸이 뜬다).
     this.prefix = config.get<string>('S3_PREFIX', 'carvior-biz').replace(/^\/+|\/+$/g, '');
     this.localDir = config.get<string>('UPLOAD_DIR', './uploads');
+    this.privateDir = config.get<string>('PRIVATE_UPLOAD_DIR', './private-uploads');
 
     const ready = Boolean(this.bucket && this.region && accessKeyId && secretAccessKey);
     this.s3 = ready ? new S3Client({ region: this.region, credentials: { accessKeyId, secretAccessKey } }) : null;
@@ -132,6 +140,67 @@ export class StorageService {
 
   async removeAll(urls: (string | null | undefined)[]): Promise<void> {
     await Promise.all(urls.filter((u): u is string => !!u).map((u) => this.remove(u)));
+  }
+
+  /**
+   * 공개하지 않을 파일을 저장하고 **키**를 돌려준다 — 주소가 아니다.
+   *
+   * save() 와 갈라 둔 이유: save() 는 화면에 그대로 박을 수 있는 공개 주소를 준다.
+   * 사업자등록증처럼 대표자 성명·주소·등록번호가 찍힌 것에 그 주소를 주면,
+   * 주소가 한 번 새는 순간 로그인과 무관하게 열린다. 여기서 주는 키는 혼자서는
+   * 아무것도 못 열고, readPrivate() 를 통해 서버가 권한을 보고 내줄 때만 쓰인다.
+   */
+  async savePrivate(file: Express.Multer.File, folder: string): Promise<string> {
+    const name = `${randomUUID()}${extname(file.originalname).toLowerCase() || '.bin'}`;
+    const key = `private/${folder}/${name}`;
+
+    if (!this.s3) {
+      const dir = join(this.privateDir, folder);
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, name), file.buffer);
+      return key;
+    }
+
+    await this.s3.send(
+      new PutObjectCommand({
+        Bucket: this.bucket,
+        Key: `${this.prefix}/${key}`,
+        Body: file.buffer,
+        ContentType: file.mimetype,
+        // 중간 어디에도 남기지 않는다 — 공개 주소가 아니라는 뜻을 캐시에도 알려 둔다.
+        CacheControl: 'private, no-store',
+      }),
+    );
+    return key;
+  }
+
+  /**
+   * savePrivate() 로 넣어 둔 파일을 꺼낸다. 부르는 쪽이 권한을 먼저 본다.
+   *
+   * 키는 우리가 적어 넣은 값이지만, 그래도 '..' 이 든 키는 거른다 — DB를 한 번
+   * 잘못 건드리면 상자의 아무 파일이나 읽히는 구멍이 되기 때문이다.
+   */
+  async readPrivate(key: string): Promise<{ body: Buffer; contentType: string } | null> {
+    if (!key || key.includes('..') || !key.startsWith('private/')) return null;
+
+    if (!this.s3) {
+      try {
+        const rel = key.slice('private/'.length);
+        return { body: await readFile(join(this.privateDir, rel)), contentType: 'application/octet-stream' };
+      } catch {
+        return null;
+      }
+    }
+
+    try {
+      const out = await this.s3.send(new GetObjectCommand({ Bucket: this.bucket, Key: `${this.prefix}/${key}` }));
+      const bytes = await out.Body?.transformToByteArray();
+      if (!bytes) return null;
+      return { body: Buffer.from(bytes), contentType: out.ContentType ?? 'application/octet-stream' };
+    } catch (e) {
+      this.logger.warn(`비공개 파일 읽기 실패 ${key}: ${(e as Error).message}`);
+      return null;
+    }
   }
 
   /** `https://버킷.s3.리전.amazonaws.com/키` → `키`. 우리 버킷이 아니면 null */

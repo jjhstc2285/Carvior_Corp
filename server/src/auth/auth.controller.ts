@@ -1,4 +1,20 @@
-import { Body, Controller, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Param,
+  Post,
+  Query,
+  Req,
+  Res,
+  UploadedFile,
+  UseInterceptors,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { memoryStorage } from 'multer';
+import type { Request, Response } from 'express';
 import { Role, SignupStatus } from '@prisma/client';
 import { AuthService } from './auth.service';
 import { ChangePasswordDto, LinkEmployeeDto, LoginDto, SocialLoginDto } from './dto/login.dto';
@@ -6,6 +22,15 @@ import { OwnerSignupDto, ReviewSignupDto, SignupDto } from './dto/signup.dto';
 import { Public } from './public.decorator';
 import { Roles } from './roles.decorator';
 import { CurrentUser, type AuthUser } from './current-user.decorator';
+
+/**
+ * 사업자등록증 사본 — 받아 줄 크기와 종류.
+ *
+ * 로그인 전에 받는 파일이라 넉넉하게 열어 두면 안 된다. 홈택스에서 내리면 PDF,
+ * 폰으로 찍으면 JPG·HEIC 다. 6MB면 스캔 한 장은 충분히 들어간다.
+ */
+const MAX_LICENSE_SIZE = 6 * 1024 * 1024;
+const LICENSE_MIME = new Set(['image/jpeg', 'image/png', 'image/heic', 'image/heif', 'image/webp', 'application/pdf']);
 
 @Controller('auth')
 export class AuthController {
@@ -44,12 +69,33 @@ export class AuthController {
    * 상사 개설 신청 — 로그인 전이라 열어둔다.
    *
    * 계정도 상사도 만들지 않는다. 신청만 쌓고 사람이 확인해 손으로 연다.
+   *
+   * ⚠ multipart 다 — 사업자등록증 사본이 같이 온다. 그래서 @Body 로 오는 값은
+   *   전부 문자열이고, 파일은 메모리에 담았다가 바로 S3 로 넘긴다(상자 디스크에
+   *   쌓이면 2026-09-28 처럼 디스크가 꽉 찬다).
    */
   @Public()
   @Post('owner-signup')
   @HttpCode(200)
-  ownerSignup(@Body() dto: OwnerSignupDto) {
-    return this.auth.ownerSignup(dto);
+  @UseInterceptors(
+    FileInterceptor('bizLicense', {
+      storage: memoryStorage(),
+      limits: { fileSize: MAX_LICENSE_SIZE, files: 1 },
+      fileFilter: (_req, file, cb) => {
+        if (!LICENSE_MIME.has(file.mimetype.toLowerCase())) {
+          cb(new BadRequestException('사업자등록증은 사진(JPG·PNG) 또는 PDF로 올려 주세요.'), false);
+          return;
+        }
+        cb(null, true);
+      },
+    }),
+  )
+  ownerSignup(
+    @Body() dto: OwnerSignupDto,
+    @UploadedFile() bizLicense: Express.Multer.File | undefined,
+    @Req() req: Request,
+  ) {
+    return this.auth.ownerSignup(dto, bizLicense, req.ip ?? '');
   }
 
   /** 들어온 상사 개설 신청 — 관리자만 */
@@ -57,6 +103,24 @@ export class AuthController {
   @Get('owner-signups')
   ownerSignups(@Query('status') status?: SignupStatus) {
     return this.auth.listOwnerSignups(status);
+  }
+
+  /**
+   * 사업자등록증 사본 보기 — 관리자만.
+   *
+   * 공개 주소를 내주지 않고 서버가 내용을 직접 실어 보낸다. 사업자등록증에는
+   * 대표자 성명·주소·등록번호가 같이 찍혀 있어서, 주소로 내주면 그 주소를 받은
+   * 누구나 로그인 없이 열 수 있다.
+   */
+  @Roles(Role.ADMIN)
+  @Get('owner-signups/:id/license')
+  async ownerSignupLicense(@Param('id') id: string, @Res() res: Response) {
+    const file = await this.auth.ownerSignupLicense(id);
+    res.setHeader('Content-Type', file.contentType);
+    // 중간 캐시·브라우저에 남기지 않는다.
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Content-Disposition', 'inline');
+    res.send(file.body);
   }
 
   @Public()

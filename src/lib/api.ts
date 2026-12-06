@@ -230,3 +230,45 @@ function extractCode(data: unknown): string | null {
   return typeof code === 'string' ? code : null;
 }
 
+
+/**
+ * 로그인된 상태로 **파일**을 받아 온다.
+ *
+ * api() 는 응답을 JSON 으로 읽어서 사진·PDF 에는 못 쓴다. 그렇다고 파일을 공개 주소로
+ * 내주면(사업자등록증처럼 대외비인 것) 주소를 받은 누구나 로그인 없이 열 수 있어서,
+ * 서버가 권한을 보고 내용을 실어 보내는 자리가 따로 있다. 그 자리를 부르는 쪽이다.
+ *
+ * 돌려주는 주소는 이 탭에서만 사는 blob: 주소다. 다 보고 나면 부른 쪽에서
+ * URL.revokeObjectURL 로 놓아 줘야 메모리에 쌓이지 않는다.
+ */
+export async function apiBlobUrl(path: string): Promise<string> {
+  const headers: Record<string, string> = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  let res: Response;
+  try {
+    res = await fetch(`${BASE}${path}`, { headers });
+  } catch {
+    throw new ApiError(0, '서버에 연결할 수 없습니다. 네트워크 상태를 확인해 주세요.');
+  }
+
+  if (res.status === 401) {
+    setToken(null);
+    window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT));
+    throw new ApiError(401, '로그인이 필요합니다.');
+  }
+
+  if (!res.ok) {
+    // 실패 응답은 JSON 이다 — 파일이 아니라 사유가 온다.
+    let message = `파일을 받지 못했습니다. (${res.status})`;
+    try {
+      const data: unknown = JSON.parse(await res.text());
+      message = extractMessage(data) ?? message;
+    } catch {
+      // 사유를 못 읽으면 기본 문구로 둔다
+    }
+    throw new ApiError(res.status, message);
+  }
+
+  return URL.createObjectURL(await res.blob());
+}

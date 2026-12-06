@@ -15,3 +15,6 @@ prisma/employee-logins.json
 
 # 업로드된 매물 사진
 uploads
+
+# 사업자등록증 사본 — 대표자 성명·주소·등록번호가 찍혀 있다. 절대 커밋 금지
+private-uploads

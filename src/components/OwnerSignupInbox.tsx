@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import dayjs from 'dayjs';
-import { Store, Phone, Copy } from 'lucide-react';
-import { api, ApiError } from '../lib/api';
+import { Store, Phone, Copy, FileText } from 'lucide-react';
+import { api, apiBlobUrl, ApiError } from '../lib/api';
 import { alertSuccess } from '../lib/alert';
 
 interface OwnerSignupRequest {
@@ -10,7 +10,9 @@ interface OwnerSignupRequest {
   ownerName: string;
   phone: string;
   bizNumber: string;
-  email: string;
+  taxEmail: string;
+  /** 사업자등록증이 붙어 있는가. 파일 자체는 눌렀을 때 서버에서 받아 온다 */
+  hasBizLicense: boolean;
   region: string;
   headcount: string;
   memo: string;
@@ -54,6 +56,23 @@ export default function OwnerSignupInbox() {
     void load();
   }, [load]);
 
+  /**
+   * 사업자등록증 사본을 새 탭에서 연다.
+   *
+   * 주소를 직접 걸지 않는다 — 서버가 로그인을 보고 내용을 실어 보내는 자리라서,
+   * 토큰을 실어 받아 온 뒤 이 탭에서만 사는 blob: 주소로 띄운다.
+   */
+  const openLicense = async (row: OwnerSignupRequest) => {
+    try {
+      const url = await apiBlobUrl(`/auth/owner-signups/${row.id}/license`);
+      window.open(url, '_blank', 'noopener,noreferrer');
+      // 탭이 다 읽을 틈을 준 뒤 놓아 준다. 바로 지우면 빈 탭이 뜬다.
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : '사업자등록증을 열지 못했습니다.');
+    }
+  };
+
   // 대기 중인 신청이 없으면 자리를 차지하지 않는다 — 가입 승인함과 같은 규칙.
   if (rows.length === 0 && !error) return null;
 
@@ -64,7 +83,7 @@ export default function OwnerSignupInbox() {
       row.bizNumber && `사업자: ${row.bizNumber}`,
       row.region && `지역: ${row.region}`,
       row.headcount && `직원: ${row.headcount}`,
-      row.email && `이메일: ${row.email}`,
+      row.taxEmail && `세금계산서: ${row.taxEmail}`,
       row.memo && `메모: ${row.memo}`,
     ].filter(Boolean).join('\n');
     try {
@@ -109,7 +128,7 @@ export default function OwnerSignupInbox() {
                 <p className="mt-0.5 text-xs text-slate-500">
                   <span className="font-mono">{r.phone}</span>
                   {r.bizNumber && ` · 사업자 ${r.bizNumber}`}
-                  {r.email && ` · ${r.email}`}
+                  {r.taxEmail && ` · ${r.taxEmail}`}
                   {' · '}
                   {dayjs(r.createdAt).format('M/D HH:mm')} 신청
                 </p>
@@ -121,6 +140,15 @@ export default function OwnerSignupInbox() {
               </div>
 
               <div className="flex shrink-0 items-center gap-1.5">
+                {r.hasBizLicense && (
+                  <button
+                    onClick={() => void openLicense(r)}
+                    className="flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium text-violet-600 hover:bg-violet-50"
+                  >
+                    <FileText size={13} />
+                    사업자등록증
+                  </button>
+                )}
                 <button
                   onClick={() => void copy(r)}
                   className="flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-100"

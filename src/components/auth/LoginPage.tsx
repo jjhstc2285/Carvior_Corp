@@ -230,11 +230,27 @@ function SignupCta({ tab, onOwner, onStaff }: { tab: Tab; onOwner: () => void; o
   if (tab === 'owner') {
     return (
       <>
+        {/*
+          무엇이 무료인지 여기서 한 번 말한다.
+
+          전에는 "사용료는 없습니다" 한 줄이었다. 그러면 공짜라는 것만 알고 **무엇이**
+          공짜인지는 모르는 채로 단추를 눌러야 해서, 누를 이유가 생기지 않는다.
+          (자세한 목록은 신청 화면 OwnerSignupForm 의 FREE_MODULES 에 있다)
+        */}
+        <div className="mt-5 rounded-xl border border-violet-100 bg-violet-50/50 px-3.5 py-3">
+          <p className="text-[12px] font-bold text-violet-900">상사 관리 프로그램, 사용료 0원</p>
+          <p className="mt-1 text-[11.5px] leading-relaxed text-violet-800/80">
+            출퇴근 · 업무일지 · 전자결재 · 상담 · 사내게시판 · 메시지 · 차량관리
+            <br />
+            직원 수도 기간도 제한 없습니다. 돈은 <b>검차를 맡기신 건수</b>만 받습니다.
+          </p>
+        </div>
+
         <button onClick={onOwner} className={OUTLINE}>
           대표자 회원가입
         </button>
         <p className="mt-3 text-center text-[12px] leading-relaxed text-slate-400">
-          사용료는 없습니다. 확인 전화를 드린 뒤 상사를 열어 드립니다.
+          확인 전화를 드린 뒤 상사를 열어 드립니다.
         </p>
       </>
     );

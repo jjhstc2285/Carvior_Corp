@@ -5,6 +5,7 @@ import * as bcrypt from 'bcrypt';
 import { createHash, randomBytes } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
+import { StorageService } from '../storage/storage.service';
 import type { ChangePasswordDto, LoginDto, SocialLoginDto } from './dto/login.dto';
 import type { OwnerSignupDto, ReviewSignupDto, SignupDto } from './dto/signup.dto';
 import { parseModules } from '../tenants/tenant.const';
@@ -39,6 +40,7 @@ export class AuthService {
     private readonly prisma: PrismaService,
     private readonly jwt: JwtService,
     private readonly redis: RedisService,
+    private readonly storage: StorageService,
   ) {}
 
   // ── 회원가입 신청 ──────────────────────────────
@@ -92,9 +94,18 @@ export class AuthService {
    * 계정도 만들지 않으므로 비밀번호를 받지 않는다 — 받아 둘 곳이 없는 비밀번호를
    * 입력시키는 것은 묻지 않아도 될 것을 묻는 일이다.
    */
-  async ownerSignup(dto: OwnerSignupDto) {
+  async ownerSignup(dto: OwnerSignupDto, file: Express.Multer.File | undefined, ip: string) {
+    // 로그인 전에 파일까지 받는 자리다. 한 아이피가 끝없이 밀어 넣지 못하게 먼저 센다.
+    await this.guardOwnerSignupRate(ip);
+
+    if (!file) {
+      throw new BadRequestException('사업자등록증 사본을 첨부해 주세요.');
+    }
+
     // 번호는 숫자만 남겨 둔다. 같은 번호를 010-1234-5678 로도, 01012345678 로도 적는다.
     const phone = dto.phone.replace(/[^0-9]/g, '');
+    // 사업자등록번호도 같은 이유로 숫자만 남긴다 — 000-00-00000 과 0000000000 을 같게 본다.
+    const bizNumber = dto.bizNumber.replace(/[^0-9]/g, '');
 
     const pending = await this.prisma.ownerSignupRequest.findFirst({
       where: { phone, status: SignupStatus.PENDING },
@@ -105,13 +116,18 @@ export class AuthService {
       throw new BadRequestException('이미 접수된 신청이 있습니다. 곧 연락드리겠습니다.');
     }
 
+    // 파일을 먼저 올리고 그 키를 줄에 적는다. 거꾸로 하면 파일이 실패했을 때
+    // 사업자등록증이 없는 줄이 남고, 관리자는 "첨부했다는데 없다"를 보게 된다.
+    const bizLicenseKey = await this.storage.savePrivate(file, 'biz-license');
+
     await this.prisma.ownerSignupRequest.create({
       data: {
         shopName: dto.shopName.trim(),
         ownerName: dto.ownerName.trim(),
         phone,
-        bizNumber: dto.bizNumber?.trim() ?? '',
-        email: dto.email?.trim() ?? '',
+        bizNumber,
+        taxEmail: dto.taxEmail.trim(),
+        bizLicenseKey,
         region: dto.region?.trim() ?? '',
         headcount: dto.headcount?.trim() ?? '',
         memo: dto.memo?.trim() ?? '',
@@ -121,12 +137,63 @@ export class AuthService {
     return { ok: true };
   }
 
-  /** 들어온 상사 개설 신청. 아직 화면이 없어서 목록만 둔다. */
+  /**
+   * 로그인 전 신청 횟수 제한.
+   *
+   * 이 자리는 @Public 이고 파일까지 받는다. 막아 두지 않으면 한 아이피가 6MB 짜리를
+   * 계속 밀어 넣을 수 있다(번호별 중복 차단은 번호를 바꾸면 피해진다).
+   *
+   * 레디스가 죽어 있으면 통과시킨다 — 캐시가 죽었다고 정상 신청까지 막으면,
+   * 막아서 얻는 것보다 잃는 게 크다. 그 경우에도 중복 차단은 그대로 돈다.
+   */
+  private async guardOwnerSignupRate(ip: string) {
+    const PER_HOUR = 5;
+    const key = `owner-signup:ip:${ip || 'unknown'}`;
+    try {
+      const n = await this.redis.client.incr(key);
+      if (n === 1) await this.redis.client.expire(key, 3600);
+      if (n > PER_HOUR) {
+        throw new BadRequestException('신청이 너무 잦습니다. 잠시 후 다시 시도해 주세요.');
+      }
+    } catch (e) {
+      if (e instanceof BadRequestException) throw e;
+      // 레디스 문제는 신청을 막을 이유가 아니다.
+    }
+  }
+
+  /**
+   * 들어온 상사 개설 신청.
+   *
+   * ⚠ bizLicenseKey 는 내려보내지 않는다. 키 자체로는 아무것도 못 열지만,
+   *   내려보내 두면 다음 사람이 그걸로 주소를 만들려 들게 된다.
+   *   첨부가 있는지만 알려주고, 내용은 /auth/owner-signups/:id/license 로 받는다.
+   */
   async listOwnerSignups(status?: SignupStatus) {
-    return this.prisma.ownerSignupRequest.findMany({
+    const rows = await this.prisma.ownerSignupRequest.findMany({
       where: status ? { status } : {},
       orderBy: { createdAt: 'desc' },
     });
+    return rows.map(({ bizLicenseKey, ...rest }) => ({ ...rest, hasBizLicense: Boolean(bizLicenseKey) }));
+  }
+
+  /**
+   * 사업자등록증 사본을 꺼낸다 — 관리자만 부른다(컨트롤러에서 막는다).
+   *
+   * 공개 주소를 만들어 주지 않고 서버가 내용을 직접 들고 온다. 사업자등록증에는
+   * 대표자 성명·주소·등록번호가 같이 찍혀 있어서, 주소가 한 번 새면 로그인과
+   * 무관하게 열리기 때문이다.
+   */
+  async ownerSignupLicense(id: string) {
+    const row = await this.prisma.ownerSignupRequest.findUnique({
+      where: { id },
+      select: { bizLicenseKey: true, shopName: true },
+    });
+    if (!row?.bizLicenseKey) throw new NotFoundException('첨부된 사업자등록증이 없습니다.');
+
+    const file = await this.storage.readPrivate(row.bizLicenseKey);
+    if (!file) throw new NotFoundException('사업자등록증 파일을 찾지 못했습니다.');
+
+    return file;
   }
 
   /** 관리자 화면의 대기 목록. 해시는 절대 내려보내지 않는다. */
