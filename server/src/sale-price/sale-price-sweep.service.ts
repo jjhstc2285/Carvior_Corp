@@ -35,7 +35,8 @@ export class SalePriceSweepService implements OnModuleInit, OnModuleDestroy {
     }
 
     // 서버가 막 뜬 순간엔 DB 연결이 아직 자리를 잡는 중이라 조금 두고 시작한다
-    setTimeout(() => void this.tick(), 45_000).unref?.();
+    // 첫 바퀴도 상사를 못 박는다 — 아래 setInterval 과 같은 이유다.
+    setTimeout(() => void runForAnyone(() => this.tick()), 45_000).unref?.();
     this.timer = setInterval(() => void runForAnyone(() => this.tick()), minutes * 60_000);
     this.timer.unref?.();
     this.logger.log(`판매가 맞추기 ${minutes}분마다`);

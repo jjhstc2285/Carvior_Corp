@@ -34,7 +34,18 @@ export class DuplicateSweepService implements OnModuleInit, OnModuleDestroy {
 
   onModuleInit(): void {
     // 뜨자마자 한 번, 그 뒤로 한 시간마다. 하루 짜리 유예라 분 단위로 볼 일이 아니다
-    setTimeout(() => void this.run(), 20_000);
+    // 첫 바퀴도 상사를 못 박아 줘야 한다 — setInterval 만 감싸고 여기를 빠뜨려서,
+    // 뜨고 20초 뒤에 "상사가 정해지지 않았다"로 터졌다.
+    //
+    // .catch 도 같이 붙인다. void 로만 띄우면 여기서 넘어졌을 때 처리되지 않은 거절이 되고,
+    // 노드는 그걸로 프로세스를 죽인다 — 정산 중복 청소 때문에 서버가 내려가면 안 된다.
+    setTimeout(
+      () =>
+        void runForAnyone(() => this.run()).catch((e: Error) =>
+          this.logger.warn(`매입 정산 중복 청소에 실패했습니다: ${e.message}`),
+        ),
+      20_000,
+    ).unref?.();
     this.timer = setInterval(() => void runForAnyone(() => this.run()), 60 * 60 * 1000);
   }
 

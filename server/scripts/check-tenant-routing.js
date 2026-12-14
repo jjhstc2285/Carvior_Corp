@@ -10,6 +10,7 @@
  * 테스트 틀(jest 등)을 들이지 않은 건 이 프로젝트에 아직 없어서다. 의존성을 늘리는
  * 것보다 노드로 그냥 도는 편이 낫다.
  */
+const fs = require('fs');
 // 대리자(createRoutingPrisma)만 떼어 내 시험한다. DB 없이 된다.
 const { createRoutingPrisma } = require('../dist/prisma/prisma.service.js');
 const { runForTenant } = require('../dist/tenants/tenant-context.js');
@@ -60,6 +61,41 @@ const check = (label, ok) => { ok ? pass++ : fail++; console.log(`${ok ? ' 통�
   const nested = await runForTenant(1, () => runForTenant(2, () => prisma.notice.findMany()));
   check('중첩 시 안쪽 상사가 이긴다', nested[0] === '두번째상사의 공지');
 
+  checkTimersAreWrapped();
+
   console.log(`\n통과 ${pass} / 실패 ${fail}`);
   process.exit(fail ? 1 : 0);
 })();
+
+/**
+ * 감싸지 않은 주기 작업이 남아 있나 — 소스를 훑어서 본다.
+ *
+ * 왜 이게 필요한가: 처음에 setInterval 만 찾고 **setTimeout 으로 도는 첫 바퀴를 빠뜨렸다.**
+ * 그래서 배포하고 20초 뒤에 "상사가 정해지지 않았다"로 터졌다. 타입 검사도 빌드도
+ * 이런 건 안 잡아준다 — 돌려 봐야 알고, 돌려 보는 곳이 운영이면 늦다.
+ */
+function checkTimersAreWrapped() {
+  const path = require("path");
+  const root = path.join(__dirname, "..", "src");
+  const bad = [];
+
+  (function walk(dir) {
+    for (const name of fs.readdirSync(dir)) {
+      const full = path.join(dir, name);
+      if (fs.statSync(full).isDirectory()) { walk(full); continue; }
+      if (!name.endsWith(".ts")) continue;
+      const lines = fs.readFileSync(full, "utf8").split(/\r?\n/);
+      lines.forEach((line, i) => {
+        // setTimeout/setInterval 이 곧바로 this.무언가() 를 부르는데 상사를 안 깔았다
+        if (/set(Timeout|Interval)\(\(\) => (void )?this\./.test(line) && !line.includes("runForAnyone") && !line.includes("runForTenant")) {
+          bad.push(path.relative(root, full) + ":" + (i + 1));
+        }
+      });
+    }
+  })(root);
+
+  if (bad.length === 0) { pass++; console.log(" 통과  감싸지 않은 주기 작업 없음"); return; }
+  fail++;
+  console.log("✗ 실패  상사를 안 깔고 도는 주기 작업:");
+  for (const b of bad) console.log("          " + b);
+}
