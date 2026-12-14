@@ -20,6 +20,7 @@ import { PLATFORM_TENANT_ID, currentTenantId, requireTenantId, runForTenant } fr
 import { TenantProvisionerService } from '../tenants/tenant-provisioner.service';
 import { TelegramService } from '../telegram/telegram.module';
 import { CarviorService } from '../carvior/carvior.module';
+import { normalizeCompanyName } from './company-name';
 import type { ChangePasswordDto, LoginDto, SocialLoginDto } from './dto/login.dto';
 import type {
   ApproveOwnerSignupDto,
@@ -802,10 +803,39 @@ export class AuthService {
     const company = (found.companyName ?? '').trim();
     if (!company) return null;
 
-    const shop = await this.control.tenant.findFirst({
-      where: { active: true, carviorCompany: company },
-      select: { id: true, name: true },
+    /*
+      상호를 깎아서 비교한다 — 글자 그대로 맞추면 안 된다.
+
+      저쪽 상호는 딜러 신청하실 때 직접 치신 글자라, 같은 상사 분들끼리도 "애니원모터스",
+      "애니원 모터스", "(주)애니원모터스" 로 제각각이다. 그대로 비교하면 한 가지만 붙고
+      나머지는 "모르는 상사"가 되는데, 그게 조용한 실패라 아무도 모른다.
+
+      DB 에 조건을 거는 대신 전부 읽어다 코드에서 거른다. 상사 수가 많아야 수십이고,
+      깎는 규칙을 SQL 로 옮기면 두 군데가 갈려서 한쪽만 고치는 날이 온다.
+    */
+    const target = normalizeCompanyName(company);
+    if (!target) return null;
+
+    const shops = await this.control.tenant.findMany({
+      where: { active: true, carviorCompany: { not: null } },
+      select: { id: true, name: true, carviorCompany: true },
     });
+    const matched = shops.filter((t) => normalizeCompanyName(t.carviorCompany) === target);
+
+    if (matched.length > 1) {
+      /*
+        두 상사가 같은 상호를 걸어 뒀다 — 찍어서 한쪽에 넣으면 안 된다.
+        남의 상사 자료를 보게 되는 쪽이라, 조용히 고르느니 안 넣는 게 맞다.
+        카비어 운영자가 소속명을 고쳐 줘야 풀린다.
+      */
+      this.logger.warn(
+        `carvior 소속 '${company}' 에 상사가 둘 이상 걸려 있습니다(${matched
+          .map((t) => t.name)
+          .join(', ')}). 자동 가입을 건너뜁니다.`,
+      );
+      return null;
+    }
+    const shop = matched[0];
     if (!shop) return null;
 
     const name = (found.name ?? dto.name ?? '').trim().slice(0, 30);
