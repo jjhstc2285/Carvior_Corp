@@ -246,10 +246,19 @@ export class AuthService {
    * 직원이 상사 코드를 외워서 치게 해야 하고 그러면 오타 한 번에 "가입이 안 된다"가 된다.
    * 어차피 간판과 상호는 공개된 정보다 — 가려서 지키는 것보다 잃는 게 크다.
    */
+  /*
+    carviorCompany 도 같이 내보낸다.
+
+    carvior.store 계정 설정의 "소속" 칸이 이 목록에서 고르게 되어 있다. 직원이 손으로
+    치면 띄어쓰기 하나로 매칭이 깨지는데, 그게 조용한 실패라서 제일 나쁘다 —
+    화면에는 아무 말이 없고 비즈로 넘어가야 비로소 "소속을 못 찾겠다"가 뜬다.
+
+    상호명 자체는 가려야 할 값이 아니다(로그인 화면에서 이미 보인다).
+  */
   async listShops() {
     const rows = await this.control.tenant.findMany({
       where: { active: true },
-      select: { code: true, name: true },
+      select: { code: true, name: true, carviorCompany: true },
       orderBy: { name: 'asc' },
     });
     return rows;
