@@ -25,6 +25,41 @@ export class SignupDto {
   @IsOptional() @IsIn(DEPARTMENTS as unknown as string[]) department?: string;
   @IsOptional() @IsString() @MaxLength(20) phone?: string;
 
+  /**
+   * 어느 상사로 들어가는가 — 상사 코드.
+   *
+   * 상사가 하나뿐이던 동안에는 물을 필요가 없었고, 그래서 지금도 **선택**이다.
+   * 비어 있으면 서버가 "상사가 하나뿐일 때만" 그것으로 친다. 둘 이상이면 골라야 한다.
+   */
+  @IsOptional() @IsString() @MaxLength(40) shopCode?: string;
+}
+
+/**
+ * 상사 개설 승인 — 여기서 상사가 실제로 열린다.
+ *
+ * 신청서에 있는 값(상호·대표자)은 다시 받지 않는다. 관리자가 정해야 하는 것만 받는다:
+ * 코드와 대표님 아이디다. 둘 다 **한 번 정하면 바꾸기 번거로운** 값이라 사람이 정한다 —
+ * 코드는 carvior 의 발주사 코드와 같아야 하고, 아이디는 전 상사를 통틀어 유일해야 한다.
+ */
+export class ApproveOwnerSignupDto {
+  @IsString()
+  @Matches(/^[a-z0-9][a-z0-9-]{1,39}$/, {
+    message: '상사 코드는 영문 소문자·숫자·- 조합 2~40자여야 합니다.',
+  })
+  code!: string;
+
+  @IsString()
+  @Matches(/^[a-z0-9._-]{4,20}$/, {
+    message: '대표님 아이디는 영문 소문자·숫자·(._-) 조합 4~20자여야 합니다.',
+  })
+  ownerLoginId!: string;
+
+  /** 사이드바·서류에 찍히는 상호. 비우면 신청서의 상사 이름을 그대로 쓴다. */
+  @IsOptional() @IsString() @MaxLength(80) name?: string;
+}
+
+export class RejectOwnerSignupDto {
+  @IsOptional() @IsString() @MaxLength(191) note?: string;
 }
 
 export class ReviewSignupDto {

@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 import type { JwtService } from '@nestjs/jwt';
 import type { NextFunction, Request, Response } from 'express';
 import { ANYONE_TENANT_ID, runForTenant } from './tenant-context';
+import type { TenantClientRegistry } from './tenant-client.registry';
 
 const logger = new Logger('tenant');
 
@@ -23,13 +24,13 @@ const logger = new Logger('tenant');
  * 넘긴다 — 거절은 뒤의 가드가 한다. 여기서 401 을 던지면 로그인·상사개설처럼 토큰이
  * 없는 게 정상인 자리까지 막힌다.
  */
-export function createTenantMiddleware(jwt: JwtService) {
+export function createTenantMiddleware(jwt: JwtService, registry: TenantClientRegistry) {
   return function tenantMiddleware(req: Request, _res: Response, next: NextFunction): void {
-    runForTenant(tenantOf(jwt, req), () => next());
+    runForTenant(tenantOf(jwt, registry, req), () => next());
   };
 }
 
-function tenantOf(jwt: JwtService, req: Request): number | null {
+function tenantOf(jwt: JwtService, registry: TenantClientRegistry, req: Request): number | null {
   const header = req.headers.authorization;
   if (!header?.startsWith('Bearer ')) return null;
 
@@ -47,12 +48,16 @@ function tenantOf(jwt: JwtService, req: Request): number | null {
   /*
     tid 가 없는 토큰 = 이 기능이 들어가기 전에 발급된 토큰.
 
-    지금 시스템에 있는 직원은 전원 1번(애니원)이라 1번으로 치는 것이 맞다.
-    토큰 수명이 7일이므로 배포 후 일주일이면 tid 없는 토큰은 사라진다.
+    토큰 수명이 7일이라 배포 일주일이면 사라지지만, 그 일주일 동안 로그아웃시키지 않으려고
+    1번으로 쳐 준다.
 
-    ⚠ 두 번째 상사를 열기 전에 이 분기를 지울 것. 상사가 둘 이상인 상태에서 남아 있으면,
-      상사를 못 알아낸 요청이 조용히 애니원 자료를 읽게 된다 — 가장 나쁜 실패다.
+    ⚠ 단, **상사가 하나뿐일 때만.** 둘 이상인데도 1번으로 쳐 주면 상사를 못 알아낸 요청이
+      조용히 남의 자료를 읽게 된다 — 가장 나쁜 실패다. 날짜를 정해 손으로 지우려 했더니
+      "지우는 걸 잊는다"가 유일한 실패 조건이 돼서, 조건으로 바꿨다. 둘째 상사가 열리는
+      순간 이 되돌이는 스스로 닫히고, 그 토큰을 든 사람은 다시 로그인하면 된다.
   */
+  if (!registry.singleTenant()) return null;
+
   if (!warnedOnce) {
     warnedOnce = true;
     logger.warn('tid 없는 토큰을 1번(애니원)으로 처리했습니다 — 배포 일주일 뒤에는 안 나와야 합니다.');

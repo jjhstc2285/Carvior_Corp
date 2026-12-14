@@ -23,6 +23,8 @@ export class TenantClientRegistry implements OnModuleInit, OnModuleDestroy {
   private readonly clients = new Map<number, PrismaClient>();
   /** 상사 번호 → DB 이름. 뜰 때 한 번 읽어 두고, 상사를 열 때 갱신한다. */
   private readonly dbNames = new Map<number, string>();
+  /** 지금 열려 있는(active) 상사 번호. "아직 상사가 하나뿐인가"를 DB 안 보고 답하려고 둔다. */
+  private readonly activeIds = new Set<number>();
 
   private readonly mainUrl: string;
   private readonly mainDbName: string;
@@ -45,14 +47,32 @@ export class TenantClientRegistry implements OnModuleInit, OnModuleDestroy {
 
   /** 상사 명단을 다시 읽는다. 뜰 때 한 번, 그리고 상사를 새로 열 때. */
   async refresh(): Promise<void> {
-    const rows = await this.control.tenant.findMany({ select: { id: true, dbName: true, code: true } });
+    const rows = await this.control.tenant.findMany({
+      select: { id: true, dbName: true, code: true, active: true },
+    });
+    this.activeIds.clear();
     for (const t of rows) {
+      if (t.active) this.activeIds.add(t.id);
       // dbName 이 비어 있는 상사는 담지 않는다. 담아 두면 엉뚱한 DB 이름으로 연결을
       // 만들려다 알 수 없는 오류가 나는데, 빠져 있으면 "상사를 모른다"로 깔끔히 막힌다.
       if (t.dbName) this.dbNames.set(t.id, t.dbName);
       else this.logger.warn(`${t.code}(${t.id}) 의 dbName 이 비어 있어 연결을 만들 수 없습니다.`);
     }
-    this.logger.log(`상사 ${this.dbNames.size}곳`);
+    this.logger.log(`상사 ${this.dbNames.size}곳 (열려 있음 ${this.activeIds.size}곳)`);
+  }
+
+  /**
+   * 아직 상사가 하나뿐인가.
+   *
+   * 이게 왜 있나 — 옛 토큰(tid 가 없던 시절에 발급된 것)과 웹소켓을 1번으로 되돌려 주는
+   * 분기가 있는데, 상사가 둘이 되는 순간 그 되돌이는 **남의 자료를 읽히는 구멍**이 된다.
+   * 날짜를 정해 손으로 지우려 했더니 "지우는 걸 잊는다"가 유일한 실패 조건이 됐다.
+   * 그래서 조건으로 바꿨다 — 둘째 상사가 열리는 순간 스스로 닫힌다.
+   *
+   * 메모리만 본다. 요청마다 도는 자리라 DB 를 보면 안 된다.
+   */
+  singleTenant(): boolean {
+    return this.activeIds.size === 1;
   }
 
   /** 지금 요청의 상사 연결. 상사가 안 정해졌으면 던진다(조용히 1번으로 치지 않는다). */
@@ -92,10 +112,17 @@ export class TenantClientRegistry implements OnModuleInit, OnModuleDestroy {
     return client;
   }
 
-  /** 새로 연 상사를 명단에 반영한다(승인 버튼이 부른다). */
-  async register(tenantId: number, dbName: string): Promise<void> {
+  /**
+   * 새로 연 상사를 명단에 반영한다(승인 버튼이 부른다).
+   *
+   * active 를 같이 받는 이유 — 상사를 여는 중에는 Tenant 줄이 먼저 생기고 DB 는 나중에
+   * 만들어진다. 그 사이에 열린 것으로 세어 버리면 singleTenant() 가 먼저 꺼져서,
+   * 아직 아무 문제 없는 1번 상사 사람들이 미리 로그아웃된다.
+   */
+  register(tenantId: number, dbName: string, active: boolean): void {
     this.dbNames.set(tenantId, dbName);
-    await Promise.resolve();
+    if (active) this.activeIds.add(tenantId);
+    else this.activeIds.delete(tenantId);
   }
 
   /**
@@ -120,7 +147,7 @@ export class TenantClientRegistry implements OnModuleInit, OnModuleDestroy {
    * ⚠ new URL() 로 만들었다가 다시 문자열로 뽑지 않는다. 비밀번호에 기호가 섞여 있으면
    *   다시 뽑을 때 인코딩이 바뀌어 접속이 조용히 깨진다. 그래서 DB 이름 자리만 갈아끼운다.
    */
-  private urlFor(dbName: string): string {
+  urlFor(dbName: string): string {
     // 1번(원래 쓰던 DB)은 주소를 손대지 않는다 — 돌고 있는 연결의 설정을 바꿀 이유가 없다.
     if (dbName === this.mainDbName) return this.mainUrl;
 

@@ -95,6 +95,12 @@ if [ "$DO_API" -eq 1 ]; then
   npx prisma generate
   npx prisma migrate deploy
 
+  # 상사마다 DB 가 갈려 있다. 위 한 줄은 DATABASE_URL 이 가리키는 1번 상사만 보므로,
+  # 나머지 상사 DB 에도 같은 마이그레이션을 돌려야 한다. 안 돌리면 새 컬럼이 1번에만
+  # 생기고, 그 상사가 그 화면을 처음 여는 순간 "Unknown column" 으로 터진다.
+  log "상사별 DB 마이그레이션"
+  node scripts/migrate-all-tenants.js
+
   log "API 빌드"
   npm run build
 

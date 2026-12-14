@@ -5,6 +5,7 @@ import { Role } from '@prisma/client';
 import type { Server, Socket } from 'socket.io';
 import { PrismaService } from '../prisma/prisma.service';
 import { ANYONE_TENANT_ID, currentTenantId, runForTenant } from '../tenants/tenant-context';
+import { TenantClientRegistry } from '../tenants/tenant-client.registry';
 
 /** 브라우저가 듣는 이벤트 이름 — 프론트 src/lib/socket.ts 와 맞춰야 한다. */
 export const REALTIME_EVENT = {
@@ -77,6 +78,8 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
   constructor(
     private readonly jwt: JwtService,
     private readonly prisma: PrismaService,
+    /** 옛 토큰을 1번으로 쳐 줘도 되는지(= 아직 상사가 하나뿐인지) 묻는 데만 쓴다. */
+    private readonly registry: TenantClientRegistry,
   ) {}
 
   async handleConnection(client: Socket): Promise<void> {
@@ -93,9 +96,16 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
       // 소셜 연결 대기용 단기 토큰으로는 실시간 채널을 못 쓰게 막는다.
       if (payload.pending || !payload.sub) throw new Error('invalid token');
       employeeId = payload.sub;
-      // 웹소켓은 express 미들웨어를 안 탄다 — 상사를 여기서 직접 꺼내야 한다.
-      // tid 없는 옛 토큰은 1번(애니원)이다. 두 번째 상사를 열기 전에 이 되돌이도 지울 것.
-      tenantId = payload.tid ?? ANYONE_TENANT_ID;
+      /*
+        웹소켓은 express 미들웨어를 안 탄다 — 상사를 여기서 직접 꺼내야 한다.
+
+        tid 없는 옛 토큰은 1번(애니원)으로 쳐 주되, **상사가 하나뿐일 때만** 그렇게 한다.
+        둘 이상인데 1번으로 쳐 주면 2번 상사 사람이 애니원 알림방에 들어앉는다.
+        둘째 상사가 열리는 순간 이 되돌이는 스스로 닫히고, 그 사람은 다시 로그인하면 된다.
+      */
+      if (typeof payload.tid === 'number') tenantId = payload.tid;
+      else if (this.registry.singleTenant()) tenantId = ANYONE_TENANT_ID;
+      else throw new Error('tenant unknown');
     } catch {
       client.disconnect(true);
       return;

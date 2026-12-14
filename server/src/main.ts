@@ -7,6 +7,7 @@ import compression from 'compression';
 import { JwtService } from '@nestjs/jwt';
 import { AppModule } from './app.module';
 import { createTenantMiddleware } from './tenants/tenant.middleware';
+import { TenantClientRegistry } from './tenants/tenant-client.registry';
 
 /*
   바깥으로 나갈 때 IPv4 를 먼저 쓴다.
@@ -47,7 +48,12 @@ async function bootstrap() {
     strict:false 로 꺼내는 이유 — JwtService 는 AuthModule 안에 있다(그래서 AuthModule 이
     JwtModule 을 내보내게 해 뒀다). 전역 조회로 꺼내야 잡힌다.
   */
-  app.use(createTenantMiddleware(app.get(JwtService, { strict: false })));
+  app.use(
+    createTenantMiddleware(
+      app.get(JwtService, { strict: false }),
+      app.get(TenantClientRegistry, { strict: false }),
+    ),
+  );
 
   app.setGlobalPrefix('api');
   app.useGlobalPipes(

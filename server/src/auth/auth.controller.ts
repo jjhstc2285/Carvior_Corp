@@ -18,7 +18,13 @@ import type { Request, Response } from 'express';
 import { Role, SignupStatus } from '@prisma/client';
 import { AuthService } from './auth.service';
 import { ChangePasswordDto, LinkEmployeeDto, LoginDto, SocialLoginDto } from './dto/login.dto';
-import { OwnerSignupDto, ReviewSignupDto, SignupDto } from './dto/signup.dto';
+import {
+  ApproveOwnerSignupDto,
+  OwnerSignupDto,
+  RejectOwnerSignupDto,
+  ReviewSignupDto,
+  SignupDto,
+} from './dto/signup.dto';
 import { Public } from './public.decorator';
 import { Roles } from './roles.decorator';
 import { CurrentUser, type AuthUser } from './current-user.decorator';
@@ -49,6 +55,18 @@ export class AuthController {
   @HttpCode(200)
   signup(@Body() dto: SignupDto) {
     return this.auth.signup(dto);
+  }
+
+  /**
+   * 가입 화면에 뿌릴 상사 목록 — 로그인 전이라 열어둔다.
+   *
+   * 코드와 상호만 내보낸다. 직원이 "우리 상사"를 골라야 가입 신청이 엉뚱한 상사
+   * 관리자에게 가지 않는다.
+   */
+  @Public()
+  @Get('shops')
+  shops() {
+    return this.auth.listShops();
   }
 
   /** 대기 중인 가입 신청 — 관리자만 */
@@ -121,6 +139,37 @@ export class AuthController {
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('Content-Disposition', 'inline');
     res.send(file.body);
+  }
+
+  /**
+   * 상사 개설 승인 — 여기서 상사가 실제로 열린다.
+   *
+   * ⚠ @Roles(Role.ADMIN) 만으로는 모자라서 서비스에서 "카비어 운영자(1번 상사)인가" 를
+   *   한 번 더 본다. 상사마다 대표님이 ADMIN 이라, 역할만 보면 2번 상사 대표님이
+   *   남의 사업자등록증을 열고 3번 상사를 열 수 있다.
+   *
+   * ⚠ 수십 초 걸린다(새 DB 에 마이그레이션 140개). 중간에 끊겨도 다시 누르면 이어 한다.
+   */
+  @Roles(Role.ADMIN)
+  @Post('owner-signups/:id/approve')
+  @HttpCode(200)
+  approveOwnerSignup(@Param('id') id: string, @Body() dto: ApproveOwnerSignupDto) {
+    return this.auth.approveOwnerSignup(id, dto);
+  }
+
+  @Roles(Role.ADMIN)
+  @Post('owner-signups/:id/reject')
+  @HttpCode(200)
+  rejectOwnerSignup(@Param('id') id: string, @Body() dto: RejectOwnerSignupDto) {
+    return this.auth.rejectOwnerSignup(id, dto);
+  }
+
+  /** 대표님 임시 비밀번호 재발급 — 승인이 중간에 끊겨 비밀번호를 못 받았을 때. */
+  @Roles(Role.ADMIN)
+  @Post('owner-signups/:id/reset-owner-password')
+  @HttpCode(200)
+  resetOwnerPassword(@Param('id') id: string) {
+    return this.auth.resetOwnerPassword(id);
   }
 
   @Public()

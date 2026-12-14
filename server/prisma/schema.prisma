@@ -1882,6 +1882,13 @@ model OwnerSignupRequest {
   reviewedAt DateTime?
   reviewNote String?      @db.VarChar(191)
 
+  /// 이 신청으로 열린 상사 번호.
+  ///
+  /// 승인 한 번이 여러 단계다(DB 만들기 → 마이그레이션 → 대표 계정). 중간에 끊기면
+  /// 어디까지 했는지 알 길이 없어서, 다시 눌렀을 때 상사가 두 개 생긴다. 번호를 먼저
+  /// 적어 두면 다시 눌러도 그 상사를 **이어서** 마무리한다.
+  tenantId Int?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 

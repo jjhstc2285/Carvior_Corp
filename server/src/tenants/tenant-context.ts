@@ -24,6 +24,17 @@ const storage = new AsyncLocalStorage<TenantStore>();
 /** 애니원모터스. 원래 이 시스템은 이 상사 전용이었고, 지금도 1번이다. */
 export const ANYONE_TENANT_ID = 1;
 
+/**
+ * 카비어 운영자가 로그인하는 상사 = 1번과 같은 줄이다.
+ *
+ * 같은 숫자에 이름을 둘 붙인 이유는, 쓰임이 다르고 **갈라질 수 있기** 때문이다.
+ * ANYONE_TENANT_ID 는 "애니원 단지에 맞춰 만든 주기 작업이 도는 곳"이고,
+ * 이쪽은 "상사를 열고 닫을 권한이 있는 곳"이다. 상사 개설 신청함·사업자등록증·승인
+ * 버튼은 전부 이 상사의 관리자만 볼 수 있어야 한다 — 안 막으면 2번 상사 대표님이
+ * 남의 사업자등록증을 열고 3번 상사를 열 수 있다. 그게 Role.ADMIN 의 기본값이다.
+ */
+export const PLATFORM_TENANT_ID = 1;
+
 /** 이 요청(또는 작업)을 주어진 상사 것으로 치고 fn 을 돌린다. */
 export function runForTenant<T>(tenantId: number | null, fn: () => T): T {
   return storage.run({ tenantId }, fn);

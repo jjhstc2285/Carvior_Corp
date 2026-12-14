@@ -1,4 +1,11 @@
-import { BadRequestException, Injectable, Logger, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { AuthProvider, Employee, Role, SignupStatus } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
@@ -8,9 +15,16 @@ import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
 import { StorageService } from '../storage/storage.service';
 import { TenantClientRegistry } from '../tenants/tenant-client.registry';
-import { requireTenantId, runForTenant } from '../tenants/tenant-context';
+import { PLATFORM_TENANT_ID, currentTenantId, requireTenantId, runForTenant } from '../tenants/tenant-context';
+import { TenantProvisionerService } from '../tenants/tenant-provisioner.service';
 import type { ChangePasswordDto, LoginDto, SocialLoginDto } from './dto/login.dto';
-import type { OwnerSignupDto, ReviewSignupDto, SignupDto } from './dto/signup.dto';
+import type {
+  ApproveOwnerSignupDto,
+  OwnerSignupDto,
+  RejectOwnerSignupDto,
+  ReviewSignupDto,
+  SignupDto,
+} from './dto/signup.dto';
 import { parseModules } from '../tenants/tenant.const';
 
 export interface LoginResult {
@@ -49,7 +63,25 @@ export class AuthService {
     /** 상사 명단·개설 신청·로그인 색인 — 상사와 무관하게 늘 같은 DB 를 본다. */
     private readonly control: ControlPrismaService,
     private readonly registry: TenantClientRegistry,
+    /** 상사를 실제로 여는 쪽 — DB 만들기·마이그레이션·대표 계정이 저기 들어 있다. */
+    private readonly provisioner: TenantProvisionerService,
   ) {}
+
+  /**
+   * 상사를 열고 닫는 자리는 **카비어 운영자만** 들어온다.
+   *
+   * @Roles(Role.ADMIN) 만으로는 모자라다. 상사마다 대표님이 ADMIN 이라서, 그대로 두면
+   * 2번 상사 대표님이 상사 개설 신청함을 열어 남의 사업자등록증을 보고 3번 상사까지
+   * 열 수 있다. 역할이 아니라 **어느 상사인가**로 가르는 자리다.
+   *
+   * 컨트롤러가 아니라 서비스에서 막는 이유: 나중에 같은 일을 하는 길이 하나 더 생겨도
+   * 여기를 지나가게 되어 있다. 데코레이터는 새 길에 붙이는 걸 잊는다.
+   */
+  private guardPlatformAdmin(): void {
+    if (currentTenantId() !== PLATFORM_TENANT_ID) {
+      throw new ForbiddenException('카비어 운영자만 쓸 수 있는 기능입니다.');
+    }
+  }
 
   // ── 상사 가리기 ───────────────────────────────
 
@@ -115,14 +147,33 @@ export class AuthService {
       상사가 둘이 되면 물어야 하고, 묻기 전까지는 **받지 않는 편이 맞다.** 아무 상사에나
       넣어 두면 엉뚱한 상사 관리자 화면에 남의 신청이 뜬다.
     */
-    const tenantId = await this.registry.soleTenantId();
-    if (tenantId == null) {
-      throw new BadRequestException(
-        '어느 상사로 가입하실지 확인이 필요합니다. 상사 대표님이나 사무장님께 계정을 요청해 주세요.',
-      );
+    const tenantId = await this.tenantToJoin(dto.shopCode);
+    return runForTenant(tenantId, () => this.signupInTenant(dto));
+  }
+
+  /**
+   * 가입 신청이 들어갈 상사.
+   *
+   * 고른 상사가 있으면 그 상사, 없으면 **상사가 하나뿐일 때만** 그것으로 친다.
+   * (화면은 상사가 둘 이상일 때만 고르는 칸을 보여준다 — 하나뿐인 동안 물어봐야
+   * 답이 하나인 질문이다)
+   */
+  private async tenantToJoin(shopCode?: string): Promise<number> {
+    const code = shopCode?.trim().toLowerCase();
+    if (code) {
+      const shop = await this.control.tenant.findUnique({
+        where: { code },
+        select: { id: true, active: true },
+      });
+      if (!shop?.active) throw new BadRequestException('선택하신 상사를 찾을 수 없습니다.');
+      return shop.id;
     }
 
-    return runForTenant(tenantId, () => this.signupInTenant(dto));
+    const sole = await this.registry.soleTenantId();
+    if (sole == null) {
+      throw new BadRequestException('어느 상사로 가입하실지 골라 주세요.');
+    }
+    return sole;
   }
 
   private async signupInTenant(dto: SignupDto) {
@@ -160,6 +211,22 @@ export class AuthService {
 
     // 비밀번호는 물론 신청 id도 돌려주지 않는다 — 승인 전에는 알 게 없다.
     return { ok: true };
+  }
+
+  /**
+   * 가입 화면에 뿌릴 상사 목록 — 로그인 전이라 열려 있다.
+   *
+   * 내보내는 건 코드와 상호뿐이다. 상사 수와 상호가 드러나는 건 맞는데, 가리려면
+   * 직원이 상사 코드를 외워서 치게 해야 하고 그러면 오타 한 번에 "가입이 안 된다"가 된다.
+   * 어차피 간판과 상호는 공개된 정보다 — 가려서 지키는 것보다 잃는 게 크다.
+   */
+  async listShops() {
+    const rows = await this.control.tenant.findMany({
+      where: { active: true },
+      select: { code: true, name: true },
+      orderBy: { name: 'asc' },
+    });
+    return rows;
   }
 
   // ── 상사 개설 신청 ────────────────────────────
@@ -249,6 +316,7 @@ export class AuthService {
    *   첨부가 있는지만 알려주고, 내용은 /auth/owner-signups/:id/license 로 받는다.
    */
   async listOwnerSignups(status?: SignupStatus) {
+    this.guardPlatformAdmin();
     const rows = await this.control.ownerSignupRequest.findMany({
       where: status ? { status } : {},
       orderBy: { createdAt: 'desc' },
@@ -264,6 +332,7 @@ export class AuthService {
    * 무관하게 열리기 때문이다.
    */
   async ownerSignupLicense(id: string) {
+    this.guardPlatformAdmin();
     const row = await this.control.ownerSignupRequest.findUnique({
       where: { id },
       select: { bizLicenseKey: true, shopName: true },
@@ -274,6 +343,77 @@ export class AuthService {
     if (!file) throw new NotFoundException('사업자등록증 파일을 찾지 못했습니다.');
 
     return file;
+  }
+
+  /**
+   * 상사 개설 승인 — **여기서 상사가 실제로 열린다.**
+   *
+   * 하는 일은 provisioner 에 있다(DB 만들기 → 마이그레이션 → 대표 계정 → 색인).
+   * 여기서는 누가 눌러도 되는지, 어떤 신청인지만 가린다.
+   *
+   * ⚠ 수십 초 걸린다. 마이그레이션 140개를 새 DB 에 처음부터 도는 일이라 어쩔 수 없다.
+   *   중간에 끊겨도 다시 누르면 이어 한다(신청서에 상사 번호를 적어 둔다).
+   */
+  async approveOwnerSignup(id: string, dto: ApproveOwnerSignupDto) {
+    this.guardPlatformAdmin();
+
+    const req = await this.control.ownerSignupRequest.findUnique({ where: { id } });
+    if (!req) throw new NotFoundException('상사 개설 신청을 찾을 수 없습니다.');
+    if (req.status === SignupStatus.REJECTED) {
+      throw new BadRequestException('반려한 신청입니다. 다시 열려면 신청을 새로 받아 주세요.');
+    }
+
+    const opened = await this.provisioner.open(
+      id,
+      { code: dto.code, name: dto.name, ownerLoginId: dto.ownerLoginId },
+      { shopName: req.shopName, ownerName: req.ownerName },
+    );
+
+    await this.control.ownerSignupRequest.update({
+      where: { id },
+      data: { status: SignupStatus.APPROVED, reviewedAt: new Date() },
+    });
+
+    return opened;
+  }
+
+  /** 상사 개설 반려 — 상사도 계정도 만들지 않는다. */
+  async rejectOwnerSignup(id: string, dto: RejectOwnerSignupDto) {
+    this.guardPlatformAdmin();
+
+    const req = await this.control.ownerSignupRequest.findUnique({
+      where: { id },
+      select: { status: true, tenantId: true },
+    });
+    if (!req) throw new NotFoundException('상사 개설 신청을 찾을 수 없습니다.');
+    // 이미 열어 놓고 반려하면 상사는 살아 있는데 신청만 반려로 남는다 — 그 어긋남을 막는다.
+    if (req.tenantId != null) {
+      throw new BadRequestException('이미 상사를 연 신청입니다. 반려하려면 상사부터 닫아야 합니다.');
+    }
+
+    await this.control.ownerSignupRequest.update({
+      where: { id },
+      data: { status: SignupStatus.REJECTED, reviewedAt: new Date(), reviewNote: dto.note ?? null },
+    });
+    return { id, status: SignupStatus.REJECTED };
+  }
+
+  /**
+   * 대표님 임시 비밀번호 재발급.
+   *
+   * 승인이 수십 초 걸려서, 브라우저가 먼저 포기하면 상사는 열렸는데 비밀번호만 아무도
+   * 모르는 상태가 된다. 그때 전화를 받고 할 수 있는 일이 이거다.
+   */
+  async resetOwnerPassword(id: string) {
+    this.guardPlatformAdmin();
+
+    const req = await this.control.ownerSignupRequest.findUnique({
+      where: { id },
+      select: { tenantId: true },
+    });
+    if (req?.tenantId == null) throw new BadRequestException('아직 상사를 열지 않은 신청입니다.');
+
+    return this.provisioner.resetOwnerPassword(req.tenantId);
   }
 
   /** 관리자 화면의 대기 목록. 해시는 절대 내려보내지 않는다. */

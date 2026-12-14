@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import { alertSuccess } from '../../lib/alert';
@@ -19,7 +19,21 @@ const ID_PATTERN = /^[a-z0-9._-]{4,20}$/;
  * 신청만 하고 계정은 대표님·사무장님이 승인할 때 생긴다. 승인 전에는 로그인되지 않는다 —
  * 아무나 가입해서 출퇴근·상담을 들여다보면 안 되기 때문이다.
  */
+interface Shop {
+  code: string;
+  name: string;
+}
+
 export default function SignupForm({ onBack }: Props) {
+  /*
+    어느 상사로 들어가는가.
+
+    상사가 하나뿐인 동안에는 묻지 않는다 — 답이 하나인 질문이라 칸만 늘어난다.
+    둘 이상이면 반드시 골라야 한다. 안 고르면 신청이 엉뚱한 상사 관리자 화면에 뜨고,
+    그 관리자는 모르는 사람을 승인하거나 그냥 놔둔다. 둘 다 나쁘다.
+  */
+  const [shops, setShops] = useState<Shop[]>([]);
+  const [shopCode, setShopCode] = useState('');
   const [loginId, setLoginId] = useState('');
   const [password, setPassword] = useState('');
   const [passwordAgain, setPasswordAgain] = useState('');
@@ -30,8 +44,29 @@ export default function SignupForm({ onBack }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  useEffect(() => {
+    let alive = true;
+    void api<Shop[]>('/auth/shops', { skipAuthRedirect: true })
+      .then(list => {
+        if (!alive) return;
+        const rows = Array.isArray(list) ? list : [];
+        setShops(rows);
+        // 하나뿐이면 묻지 않고 그걸로 정한다(서버도 같은 판단을 한다).
+        if (rows.length === 1) setShopCode(rows[0].code);
+      })
+      // 목록을 못 받아도 가입 자체는 막지 않는다 — 상사가 하나뿐이면 서버가 알아서 넣는다.
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
+
   const submit = async () => {
     const id = loginId.trim().toLowerCase();
+    if (shops.length > 1 && !shopCode) {
+      setError('어느 상사로 가입하실지 골라 주세요.');
+      return;
+    }
     if (!ID_PATTERN.test(id)) {
       setError('아이디는 영문 소문자·숫자·(._-) 조합 4~20자여야 합니다.');
       return;
@@ -61,6 +96,7 @@ export default function SignupForm({ onBack }: Props) {
           position: position.trim(),
           department,
           phone: phone.trim(),
+          ...(shopCode ? { shopCode } : {}),
         },
         // 401이어도 로그인 화면으로 튕기지 않게 — 여기가 이미 로그인 전이다.
         skipAuthRedirect: true,
@@ -97,6 +133,22 @@ export default function SignupForm({ onBack }: Props) {
         <b>이미 카비어 비즈를 쓰고 계신 상사</b>의 직원만 신청하실 수 있습니다.
         대표님·사무장님이 승인하면 이 아이디로 로그인됩니다.
       </p>
+
+      {shops.length > 1 &&
+        field(
+          '상사',
+          <select
+            value={shopCode}
+            onChange={e => { setShopCode(e.target.value); setError(null); }}
+            className={INPUT}
+          >
+            <option value="">고르세요</option>
+            {shops.map(s => (
+              <option key={s.code} value={s.code}>{s.name}</option>
+            ))}
+          </select>,
+          '본인이 일하는 상사를 고르세요. 그 상사 대표님·사무장님께 승인이 갑니다.',
+        )}
 
       {field(
         '아이디',
