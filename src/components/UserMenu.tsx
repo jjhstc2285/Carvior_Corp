@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, LogOut } from 'lucide-react';
+import { ChevronDown, KeyRound, LogOut } from 'lucide-react';
 import { useAuth } from '../authStore';
 import type { AuthProvider } from '../lib/auth';
+import ChangePasswordModal from './auth/ChangePasswordModal';
 import PushToggle from './PushToggle';
 
 const PROVIDER_LABEL: Record<AuthProvider, string> = {
@@ -13,6 +14,7 @@ const PROVIDER_LABEL: Record<AuthProvider, string> = {
 export default function UserMenu() {
   const { user, logout } = useAuth();
   const [open, setOpen] = useState(false);
+  const [pwOpen, setPwOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
 
   // 바깥 클릭·ESC로 닫기
@@ -64,6 +66,18 @@ export default function UserMenu() {
             <p className="mt-0.5 text-[11px] text-slate-400">{roleLabel} · {providerLabel}</p>
           </div>
           <PushToggle />
+          {/*
+            카카오·네이버로만 들어오는 사람에게는 안 보인다 — 그쪽 계정에는 비밀번호가
+            없어서, 눌러 봐야 "비밀번호를 쓰지 않는 계정입니다"만 나온다.
+          */}
+          {(user.provider ?? 'LOCAL') === 'LOCAL' && (
+            <button
+              onClick={() => { setOpen(false); setPwOpen(true); }}
+              className="flex w-full items-center gap-2 px-3.5 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50"
+            >
+              <KeyRound size={15} /> 비밀번호 변경
+            </button>
+          )}
           <button
             onClick={() => { setOpen(false); logout(); }}
             className="flex w-full items-center gap-2 px-3.5 py-2.5 text-sm font-medium text-slate-600 hover:bg-red-50 hover:text-red-600"
@@ -72,6 +86,8 @@ export default function UserMenu() {
           </button>
         </div>
       )}
+
+      {pwOpen && <ChangePasswordModal onClose={() => setPwOpen(false)} />}
     </div>
   );
 }

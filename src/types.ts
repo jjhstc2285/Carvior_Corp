@@ -26,6 +26,13 @@ export interface Employee {
   statusAt?: string | null;
   /** 알선팀 타이틀 — 비어 있으면 알선팀이 아니다 */
   referralTitle?: ReferralTitle | '';
+  /**
+   * 아이디·비밀번호로 들어오는 계정인가.
+   *
+   * 아이디 자체는 서버가 안 준다 — 이 목록은 전 직원이 보는 것이라 남의 로그인 아이디까지
+   * 뿌릴 이유가 없다. 비밀번호 재발급 버튼을 보일지만 이 값으로 정한다.
+   */
+  hasLoginId?: boolean;
 }
 
 /**

@@ -1,12 +1,26 @@
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Role } from '@prisma/client';
+import * as bcrypt from 'bcrypt';
+import { makeTempPassword } from '../auth/temp-password';
 import { ControlPrismaService } from '../prisma/control-prisma.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
 import { requireTenantId } from '../tenants/tenant-context';
 import type { CreateEmployeeDto, UpdateEmployeeDto } from './dto/employee.dto';
 
-const LIST_CACHE_KEY = 'employees:list';
+/**
+ * 직원 명단 캐시 열쇠 — **상사마다 다르다.**
+ *
+ * 전에는 `employees:list` 한 개였다. 상사마다 DB 를 갈라 놓고도 캐시는 레디스 한 곳에
+ * 같이 쓰고 있어서, 2번 상사가 명단을 처음 열면 **애니원 직원 명단이 그대로 나왔다.**
+ * DB 를 가른 뜻이 통째로 없어지는 자리다 — 캐시는 DB 바깥이라 Proxy 라우팅이 안 닿는다.
+ *
+ * 함수로 두는 이유: 상수로 두면 그 순간의 상사가 아니라 서버가 뜰 때의 값으로 굳는다.
+ */
+export function employeeListCacheKey(): string {
+  return `employees:list:t${requireTenantId()}`;
+}
+
 const LIST_CACHE_TTL = 300; // 5분 — 명단은 거의 안 바뀌어서 캐시 효과가 크다
 
 export interface EmployeeView {
@@ -23,6 +37,14 @@ export interface EmployeeView {
   statusAt: string | null;
   /** 알선팀 타이틀 — LEADER / PRO / JUNIOR. 비어 있으면 알선팀이 아니다 */
   referralTitle: string;
+  /**
+   * 아이디·비밀번호로 들어오는 계정인가.
+   *
+   * 아이디 자체는 안 내려보낸다 — 이 목록은 전 직원이 볼 수 있어서, 남의 로그인 아이디까지
+   * 뿌릴 이유가 없다. 화면은 "비밀번호 재발급 버튼을 보일지" 만 정하면 된다.
+   * 카카오·네이버로만 들어오는 사람은 비밀번호가 아예 없어서 재발급할 것도 없다.
+   */
+  hasLoginId: boolean;
 }
 
 @Injectable()
@@ -49,6 +71,8 @@ export class EmployeesService {
     statusText: true,
     statusAt: true,
     phones: { select: { number: true }, orderBy: { sortOrder: 'asc' as const } },
+    // 화면에는 아이디를 안 주고 '있는가'만 준다(toView 에서 떨군다).
+    loginId: true,
   };
 
   private toView(row: {
@@ -63,11 +87,14 @@ export class EmployeesService {
     statusAt: Date | null;
     referralTitle: string;
     phones: { number: string }[];
+    loginId: string | null;
   }): EmployeeView {
+    const { loginId, ...rest } = row;
     return {
-      ...row,
+      ...rest,
       statusAt: row.statusAt?.toISOString() ?? null,
       phones: row.phones.map((p) => p.number),
+      hasLoginId: Boolean(loginId),
     };
   }
 
@@ -91,13 +118,13 @@ export class EmployeesService {
       },
       select: this.select,
     });
-    await this.redis.del(LIST_CACHE_KEY);
+    await this.redis.del(employeeListCacheKey());
     return this.toView(row);
   }
 
   async findAll(includeInactive = false): Promise<EmployeeView[]> {
     if (!includeInactive) {
-      const cached = await this.redis.get<EmployeeView[]>(LIST_CACHE_KEY);
+      const cached = await this.redis.get<EmployeeView[]>(employeeListCacheKey());
       if (cached) return cached;
     }
 
@@ -108,7 +135,7 @@ export class EmployeesService {
     });
     const list = rows.map((r) => this.toView(r));
 
-    if (!includeInactive) await this.redis.set(LIST_CACHE_KEY, list, LIST_CACHE_TTL);
+    if (!includeInactive) await this.redis.set(employeeListCacheKey(), list, LIST_CACHE_TTL);
     return list;
   }
 
@@ -322,7 +349,45 @@ export class EmployeesService {
     }
   }
 
+  /**
+   * 직원 비밀번호를 새로 발급한다 — 대표님·사무장님이 누른다.
+   *
+   * 이게 없어서 비밀번호를 잊은 직원은 **아무도 손을 못 썼다.** 로그인 화면은
+   * "관리자께 말씀하시면 바로 바꿔 드립니다" 라고 안내하는데 그 화면이 없었고,
+   * 서버에 들어가 스크립트를 돌리는 것이 유일한 길이었다. 상사에 뿌릴 제품에서
+   * 비밀번호 분실은 첫 주에 반드시 생기는 일이다.
+   *
+   * 새 비밀번호를 **지어서** 준다. 관리자가 직접 정하게 하면 '1234' 가 되거나,
+   * 직원에게 받아 적다가 틀린다. 지어 주고 본인이 바꾸게 하는 편이 낫다.
+   */
+  async resetPassword(id: string, actorId: string): Promise<{ name: string; loginId: string; tempPassword: string }> {
+    const employee = await this.prisma.employee.findUnique({
+      where: { id },
+      select: { id: true, name: true, loginId: true },
+    });
+    if (!employee) throw new NotFoundException('해당 직원을 찾을 수 없습니다.');
+    if (!employee.loginId) {
+      throw new BadRequestException(
+        `${employee.name}님은 카카오·네이버로 들어오는 계정이라 비밀번호가 없습니다. 그쪽에서 로그인하시면 됩니다.`,
+      );
+    }
+    // 본인 것은 이 길로 바꾸지 않는다 — '비밀번호 변경'은 현재 비밀번호를 확인하고 바꾼다.
+    if (employee.id === actorId) {
+      throw new BadRequestException('본인 비밀번호는 오른쪽 위 내 이름 > 비밀번호 변경에서 바꿔 주세요.');
+    }
+
+    const tempPassword = makeTempPassword();
+    await this.prisma.employee.update({
+      where: { id },
+      data: { passwordHash: await bcrypt.hash(tempPassword, 12) },
+    });
+
+    // 남겨 둔다 — 남의 계정 비밀번호를 바꾼 일은 나중에 "누가 그랬나" 를 묻게 되는 일이다.
+    this.logger.warn(`${actorId} 가 ${employee.name}(${employee.loginId}) 의 비밀번호를 재발급했습니다.`);
+    return { name: employee.name, loginId: employee.loginId, tempPassword };
+  }
+
   private async invalidate(): Promise<void> {
-    await this.redis.del(LIST_CACHE_KEY);
+    await this.redis.del(employeeListCacheKey());
   }
 }

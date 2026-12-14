@@ -12,6 +12,7 @@ import * as bcrypt from 'bcrypt';
 import { createHash, randomBytes } from 'node:crypto';
 import { ControlPrismaService } from '../prisma/control-prisma.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { employeeListCacheKey } from '../employees/employees.service';
 import { RedisService } from '../redis/redis.service';
 import { StorageService } from '../storage/storage.service';
 import { TenantClientRegistry } from '../tenants/tenant-client.registry';
@@ -529,7 +530,8 @@ export class AuthService {
     }
 
     // 명단이 캐시돼 있어 안 비우면 방금 승인한 사람이 화면에 안 뜬다.
-    await this.redis.del('employees:list');
+    // 열쇠를 글자로 적어 두면 저쪽에서 바뀌었을 때 조용히 안 지워진다 — 같은 함수를 쓴다.
+    await this.redis.del(employeeListCacheKey());
     return { id, status: SignupStatus.APPROVED };
   }
 

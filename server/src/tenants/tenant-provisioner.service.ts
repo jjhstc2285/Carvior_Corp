@@ -4,8 +4,8 @@ import * as bcrypt from 'bcrypt';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { randomInt } from 'node:crypto';
 import { promisify } from 'node:util';
+import { makeTempPassword } from '../auth/temp-password';
 import { ControlPrismaService } from '../prisma/control-prisma.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { TenantClientRegistry } from './tenant-client.registry';
@@ -377,15 +377,3 @@ export function dbNameForTenant(tenantId: number): string {
   return `biz_t${String(tenantId).padStart(4, '0')}`;
 }
 
-/**
- * 대표님께 전화로 불러 줄 임시 비밀번호.
- *
- * 헷갈리는 글자(l·1·I·O·0)를 뺐다 — 전화로 불러 주는 값이라 "영문 엘이요 숫자 일이요"를
- * 주고받는 순간 열 번에 한 번은 못 들어온다. 저장하지 않고 이 응답에만 실려 나간다.
- */
-function makeTempPassword(): string {
-  const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
-  let out = '';
-  for (let i = 0; i < 10; i += 1) out += alphabet[randomInt(alphabet.length)];
-  return out;
-}

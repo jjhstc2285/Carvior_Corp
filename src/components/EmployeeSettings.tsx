@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { RotateCcw, Trash2, UserMinus, Users2 } from 'lucide-react';
+import { Copy, KeyRound, RotateCcw, Trash2, UserMinus, Users2, X } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
-import { alertError, alertSuccess, confirmDanger } from '../lib/alert';
+import { alertError, alertSuccess, askYesNo, confirmDanger } from '../lib/alert';
 import { useStore } from '../store';
 import { DEPARTMENTS, REFERRAL_TITLES, REFERRAL_TITLE_EMOJI, REFERRAL_TITLE_LABEL, type Employee } from '../types';
 import EmployeeAvatar from './EmployeeAvatar';
@@ -22,6 +22,39 @@ export default function EmployeeSettings() {
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /**
+   * 방금 발급한 비밀번호.
+   *
+   * 서버가 해시만 들고 있어서 **이 화면에서만 볼 수 있다.** 새로고침하면 사라지고,
+   * 다시 보려면 또 발급해야 한다. 그래서 닫는 건 사람이 직접 누르게 둔다.
+   */
+  const [issued, setIssued] = useState<{ name: string; loginId: string; tempPassword: string } | null>(null);
+
+  /** 비밀번호를 잊은 직원에게 새 비밀번호를 지어 준다. */
+  const resetPassword = async (employee: Employee) => {
+    const yes = await askYesNo(
+      `${employee.name}님 비밀번호를 새로 발급할까요?`,
+      '지금 쓰던 비밀번호는 바로 못 쓰게 됩니다. 새 비밀번호를 본인에게 알려 주세요.',
+      '발급',
+      '그만두기',
+    );
+    if (!yes) return;
+
+    setBusyId(employee.id);
+    try {
+      setIssued(
+        await api<{ name: string; loginId: string; tempPassword: string }>(
+          `/employees/${employee.id}/reset-password`,
+          { method: 'POST', body: {} },
+        ),
+      );
+      setError(null);
+    } catch (e) {
+      void alertError('발급하지 못했습니다', e instanceof ApiError ? e.message : '');
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -199,6 +232,52 @@ export default function EmployeeSettings() {
       </div>
 
       {error && <p className="mb-2 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-500">{error}</p>}
+
+      {/*
+        방금 발급한 비밀번호 — 이 화면에서만 보인다.
+
+        서버는 해시만 들고 있어서 새로고침하면 다시 볼 수 없다. 그래서 눈에 띄게 띄우고
+        닫는 건 사람이 누르게 둔다. 닫기 전에 본인에게 알려 주면 된다.
+      */}
+      {issued && (
+        <div className="mb-3 rounded-xl border-2 border-indigo-300 bg-indigo-50 p-3">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-indigo-900">{issued.name}님 새 비밀번호</p>
+              <p className="mt-1 text-xs text-indigo-800">
+                아이디 <b className="font-mono text-sm">{issued.loginId}</b>
+                {' · '}
+                비밀번호 <b className="font-mono text-sm">{issued.tempPassword}</b>
+              </p>
+              <p className="mt-1.5 text-[11px] leading-relaxed text-indigo-700">
+                본인에게 알려 주세요. <b>이 비밀번호는 지금 화면에서만 보입니다</b> — 닫으면
+                다시 볼 수 없고, 필요하면 또 발급하시면 됩니다.
+                로그인하신 뒤 오른쪽 위 이름 &gt; 비밀번호 변경에서 본인이 바꾸시면 됩니다.
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                onClick={() =>
+                  void navigator.clipboard
+                    .writeText(`아이디 ${issued.loginId} / 비밀번호 ${issued.tempPassword}`)
+                    .then(() => alertSuccess('복사했습니다'), () => undefined)
+                }
+                className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+              >
+                <Copy size={13} /> 복사
+              </button>
+              <button
+                onClick={() => setIssued(null)}
+                className="rounded-lg p-1.5 text-indigo-400 hover:bg-indigo-100 hover:text-indigo-600"
+                aria-label="닫기"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {loading && <p className="py-6 text-center text-sm text-slate-400">불러오는 중…</p>}
 
       {!loading && (
@@ -297,6 +376,23 @@ export default function EmployeeSettings() {
                     </td>
                     <td className="px-3 py-2 text-xs">{e.role === 'ADMIN' ? '관리자' : '직원'}</td>
                     <td className="px-3 py-2 text-right">
+                      {/*
+                        비밀번호 재발급 — 아이디로 들어오는 사람에게만.
+
+                        카카오·네이버로만 들어오는 사람에게는 비밀번호가 아예 없어서
+                        눌러 봐야 할 게 없다. 본인 것은 서버가 막는다 — '비밀번호 변경'이
+                        현재 비밀번호를 확인하고 바꾸는 제 길이다.
+                      */}
+                      {e.active && e.hasLoginId && (
+                        <button
+                          onClick={() => void resetPassword(e)}
+                          disabled={busyId === e.id}
+                          title="비밀번호를 잊었을 때 새로 발급합니다"
+                          className="mr-1 inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-slate-500 hover:bg-indigo-50 hover:text-indigo-600 disabled:opacity-50"
+                        >
+                          <KeyRound size={12} /> 비밀번호
+                        </button>
+                      )}
                       {e.active ? (
                         <button
                           onClick={() => void confirmLeave(e)}

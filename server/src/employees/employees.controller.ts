@@ -43,6 +43,19 @@ export class EmployeesController {
     return this.employees.update(id, dto);
   }
 
+  /**
+   * 직원 비밀번호 재발급 — 대표님·사무장님만.
+   *
+   * 비밀번호를 잊은 직원을 상사 안에서 해결하는 자리다. 이게 없으면 전화가 카비어로 온다.
+   * 새 비밀번호는 서버가 지어서 **이 응답에만** 실어 보낸다 — 어디에도 저장하지 않는다.
+   */
+  @Roles(Role.ADMIN)
+  @Post(':id/reset-password')
+  @HttpCode(200)
+  resetPassword(@Param('id') id: string, @CurrentUser() user: AuthUser) {
+    return this.employees.resetPassword(id, user.id);
+  }
+
   /** 퇴사 처리 — 실제 삭제가 아니라 비활성화(이력 보존) */
   @Roles(Role.ADMIN)
   @Delete(':id')

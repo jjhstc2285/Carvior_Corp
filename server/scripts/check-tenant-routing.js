@@ -62,6 +62,7 @@ const check = (label, ok) => { ok ? pass++ : fail++; console.log(`${ok ? ' 통�
   check('중첩 시 안쪽 상사가 이긴다', nested[0] === '두번째상사의 공지');
 
   checkTimersAreWrapped();
+  checkRedisKeysAreTenantScoped();
 
   console.log(`\n통과 ${pass} / 실패 ${fail}`);
   process.exit(fail ? 1 : 0);
@@ -97,5 +98,48 @@ function checkTimersAreWrapped() {
   if (bad.length === 0) { pass++; console.log(" 통과  감싸지 않은 주기 작업 없음"); return; }
   fail++;
   console.log("✗ 실패  상사를 안 깔고 도는 주기 작업:");
+  for (const b of bad) console.log("          " + b);
+}
+
+/**
+ * 레디스 열쇠에 상사가 들어 있나.
+ *
+ * **캐시는 DB 바깥이라 라우팅 대리자가 안 닿는다.** 상사마다 DB 를 갈라 놓고도
+ * `employees:list` 한 열쇠를 같이 쓰고 있어서, 2번 상사가 명단을 처음 열면 애니원 직원
+ * 명단이 그대로 나왔다 — DB 를 가른 뜻이 통째로 없어지는 자리인데 화면은 멀쩡해 보인다.
+ *
+ * 그래서 레디스에 쓰는 열쇠는 상사 번호를 끼거나(`...:t${id}`), 상사와 무관한 값임이
+ * 드러나야 한다(아이피별 신청 제한처럼). 아래 목록에 없는 새 열쇠가 생기면 여기서 걸린다.
+ */
+function checkRedisKeysAreTenantScoped() {
+  const path = require("path");
+  const root = path.join(__dirname, "..", "src");
+  const bad = [];
+
+  // 상사와 상관없는 열쇠 — 여기 적어 두면 봐준다. 적을 때 왜 괜찮은지 같이 적을 것.
+  const TENANT_FREE = [
+    "owner-signup:ip:", // 아이피별 신청 횟수 — 로그인 전이라 상사가 없는 게 맞다
+  ];
+
+  (function walk(dir) {
+    for (const name of fs.readdirSync(dir)) {
+      const full = path.join(dir, name);
+      if (fs.statSync(full).isDirectory()) { walk(full); continue; }
+      if (!name.endsWith(".ts") || name === "redis.service.ts") continue;
+      const lines = fs.readFileSync(full, "utf8").split(/\r?\n/);
+      lines.forEach((line, i) => {
+        // redis.get('...') / redis.set(`...`) 처럼 열쇠를 글자로 박은 자리
+        const m = line.match(/redis(\.client)?\.(get|set|setex|del|incr|exists)\(\s*['"`]([^'"`]+)/);
+        if (!m) return;
+        const key = m[3];
+        if (key.includes("${") || TENANT_FREE.some((k) => key.startsWith(k))) return;
+        bad.push(path.relative(root, full) + ":" + (i + 1) + "  " + key);
+      });
+    }
+  })(root);
+
+  if (bad.length === 0) { pass++; console.log(" 통과  상사 안 가리는 레디스 열쇠 없음"); return; }
+  fail++;
+  console.log("✗ 실패  상사를 안 가리는 레디스 열쇠(남의 상사 자료가 캐시로 샌다):");
   for (const b of bad) console.log("          " + b);
 }
