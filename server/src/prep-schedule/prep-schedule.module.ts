@@ -3,6 +3,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { TelegramService } from '../telegram/telegram.module';
 import { formatDateOnly, formatDateOnlyOrNull, todayKst, toDateOnly } from '../common/date.util';
 import { normalizePlate } from '../vehicles/vehicle.rules';
+import { runForAnyone } from '../tenants/tenant-context';
 
 /**
  * 상품화 일정 — 차가 들어와서 광고에 올라가기까지.
@@ -60,7 +61,7 @@ export class PrepScheduleService implements OnModuleInit {
    */
   onModuleInit(): void {
     const run = () =>
-      void this.sweep().catch((e: Error) => this.logger.warn(`상품화 일정 확인에 실패했습니다: ${e.message}`));
+      void runForAnyone(() => this.sweep()).catch((e: Error) => this.logger.warn(`상품화 일정 확인에 실패했습니다: ${e.message}`));
     run();
     setInterval(run, DAY).unref();
   }

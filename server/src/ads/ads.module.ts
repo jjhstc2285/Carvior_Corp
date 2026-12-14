@@ -29,6 +29,7 @@ import { PushModule } from '../push/push.module';
 import { normalizePlate } from '../vehicles/vehicle.rules';
 import { AdSpendController, AdSpendService } from './ad-spend';
 import { AdReportController, AdReportService } from './ad-report';
+import { runForAnyone } from '../tenants/tenant-context';
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -383,7 +384,7 @@ export class AdReminderService implements OnModuleInit, OnModuleDestroy {
       this.logger.log('AD_REMINDER_HOUR 가 꺼져 있어 광고 알림을 보내지 않습니다.');
       return;
     }
-    this.timer = setInterval(() => void this.tick(hour), 30 * 60 * 1000);
+    this.timer = setInterval(() => void runForAnyone(() => this.tick(hour)), 30 * 60 * 1000);
     this.timer.unref?.();
     this.logger.log(`광고 약정 확인 매일 ${hour}시`);
   }

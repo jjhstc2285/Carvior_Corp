@@ -14,6 +14,7 @@ import { CurrentUser, type AuthUser } from '../auth/current-user.decorator';
 import { TelegramService } from '../telegram/telegram.module';
 import { formatDateOnly, todayKst, toDateOnly } from '../common/date.util';
 import { normalizePlate } from '../vehicles/vehicle.rules';
+import { runForAnyone } from '../tenants/tenant-context';
 
 /**
  * 장기 재고 — 들어온 지 오래된 차를 단계마다 한 번씩 알린다.
@@ -57,7 +58,7 @@ export class StockAgeService implements OnModuleInit {
    */
   onModuleInit(): void {
     const run = () =>
-      void this.sweep().catch((e: Error) => this.logger.warn(`장기 재고 확인에 실패했습니다: ${e.message}`));
+      void runForAnyone(() => this.sweep()).catch((e: Error) => this.logger.warn(`장기 재고 확인에 실패했습니다: ${e.message}`));
     run();
     setInterval(run, DAY).unref();
   }

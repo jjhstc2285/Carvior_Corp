@@ -4,7 +4,9 @@ import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import compression from 'compression';
+import { JwtService } from '@nestjs/jwt';
 import { AppModule } from './app.module';
+import { createTenantMiddleware } from './tenants/tenant.middleware';
 
 /*
   바깥으로 나갈 때 IPv4 를 먼저 쓴다.
@@ -34,6 +36,18 @@ async function bootstrap() {
     제일 싸게 먹히는 자리다. 작은 응답은 눌러봐야 손해라 건드리지 않는다.
   */
   app.use(compression({ threshold: 1024 }));
+
+  /*
+    요청마다 "어느 상사인가"를 깔아 둔다.
+
+    가드보다 먼저여야 한다 — 토큰을 검사하는 가드가 직원을 DB 에서 읽는데(jwt.strategy),
+    그 읽기가 이미 상사 DB 를 골라야 하는 일이라서다. express 미들웨어는 Nest 의 가드·
+    인터셉터보다 앞에 돈다.
+
+    strict:false 로 꺼내는 이유 — JwtService 는 AuthModule 안에 있다(그래서 AuthModule 이
+    JwtModule 을 내보내게 해 뒀다). 전역 조회로 꺼내야 잡힌다.
+  */
+  app.use(createTenantMiddleware(app.get(JwtService, { strict: false })));
 
   app.setGlobalPrefix('api');
   app.useGlobalPipes(

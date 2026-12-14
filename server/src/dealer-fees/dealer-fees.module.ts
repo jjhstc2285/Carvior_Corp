@@ -58,6 +58,7 @@ import { REALTIME_EVENT, RealtimeGateway } from '../realtime/realtime.gateway';
 import { RealtimeModule } from '../realtime/realtime.module';
 import { PushService } from '../push/push.service';
 import { PushModule } from '../push/push.module';
+import { runForAnyone } from '../tenants/tenant-context';
 
 const DATE_PATTERN = /^(\d{4}-\d{2}-\d{2})?$/;
 
@@ -549,7 +550,7 @@ export class DealerFeeReminderService implements OnModuleInit, OnModuleDestroy {
 
     // 30분마다 깨어나 '보낼 시간인가'만 본다. 정각에 딱 맞추려 들면 서버가 잠깐 내려가도
     // 그날 알림을 통째로 놓친다.
-    this.timer = setInterval(() => void this.tick(hour), 30 * 60 * 1000);
+    this.timer = setInterval(() => void runForAnyone(() => this.tick(hour)), 30 * 60 * 1000);
     this.timer.unref?.();
     this.logger.log(`상조회비 이체일 알림 매일 ${hour}시`);
   }

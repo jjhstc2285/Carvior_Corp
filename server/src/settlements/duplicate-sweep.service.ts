@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { normalizePlate } from '../vehicles/vehicle.rules';
+import { runForAnyone } from '../tenants/tenant-context';
 
 /**
  * 같은 차가 두 줄씩 쌓인 매입 정산을 치운다.
@@ -34,7 +35,7 @@ export class DuplicateSweepService implements OnModuleInit, OnModuleDestroy {
   onModuleInit(): void {
     // 뜨자마자 한 번, 그 뒤로 한 시간마다. 하루 짜리 유예라 분 단위로 볼 일이 아니다
     setTimeout(() => void this.run(), 20_000);
-    this.timer = setInterval(() => void this.run(), 60 * 60 * 1000);
+    this.timer = setInterval(() => void runForAnyone(() => this.run()), 60 * 60 * 1000);
   }
 
   onModuleDestroy(): void {

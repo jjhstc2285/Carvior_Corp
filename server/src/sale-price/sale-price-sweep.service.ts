@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { SalePriceService } from './sale-price.service';
+import { runForAnyone } from '../tenants/tenant-context';
 
 /**
  * 빈칸을 돌면서 채운다.
@@ -35,7 +36,7 @@ export class SalePriceSweepService implements OnModuleInit, OnModuleDestroy {
 
     // 서버가 막 뜬 순간엔 DB 연결이 아직 자리를 잡는 중이라 조금 두고 시작한다
     setTimeout(() => void this.tick(), 45_000).unref?.();
-    this.timer = setInterval(() => void this.tick(), minutes * 60_000);
+    this.timer = setInterval(() => void runForAnyone(() => this.tick()), minutes * 60_000);
     this.timer.unref?.();
     this.logger.log(`판매가 맞추기 ${minutes}분마다`);
   }

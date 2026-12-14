@@ -39,10 +39,46 @@ model Tenant {
   /// 상사별 커스터마이즈 요구가 붙으면 수익 없이 개발만 하게 된다.
   modules String @db.Text
 
+  /// 이 상사의 자료가 들어 있는 DB 이름.
+  ///
+  /// 규칙으로 깎지 않고 적어 둔다 — 1번(애니원)은 원래 쓰던 DB 라 이름이 `biz_t0001`
+  /// 꼴이 아니다. 규칙으로 만들면 1번만 예외가 되고, 예외는 어딘가에서 꼭 빠진다.
+  dbName String @default("") @db.VarChar(64)
+
   active    Boolean  @default(true)
   createdAt DateTime @default(now())
 
   employees Employee[]
+}
+
+/// "이 로그인 수단은 어느 상사 사람인가" — 상사를 찾는 길잡이.
+///
+/// 상사마다 DB 가 갈리면 아이디·비번만 받은 로그인은 어느 DB 를 뒤질지 모른다. 상사마다
+/// 주소(서브도메인)를 주면 상사를 열 때마다 DNS·인증서 작업이 붙어 "승인하면 바로 쓴다"가
+/// 안 되므로, 주소는 하나로 두고 여기서 상사를 찾는다.
+///
+/// ⚠ 이 표는 **길잡이일 뿐 권한의 근거가 아니다.** 여기서 상사를 고른 뒤에도 직원은 그
+///   상사 DB 에서 다시 읽고, 없으면 거절한다 — 색인이 낡아도 남의 자료가 열리지 않게.
+///
+/// ⚠ 이 표만 ControlPrismaService(상사와 무관한 연결)로 읽고 쓴다. 상사 DB 쪽에도 같은
+///   표가 생기지만 그쪽 것은 안 쓴다(마이그레이션을 한 벌로 돌리기 때문에 생길 뿐이다).
+model LoginDirectory {
+  /// 로그인 길이 둘이라 열쇠를 합쳐 둔다.
+  ///   아이디·비번   → `local:<loginId>`
+  ///   카카오·네이버 → `KAKAO:<providerId>` / `NAVER:<providerId>`
+  /// 아이디만 담으면 소셜로 들어오는 사람이 통째로 빠진다.
+  ///
+  /// 이게 PRIMARY KEY 라서 **아이디는 전 상사를 통틀어 유일**해야 한다.
+  authKey String @id @db.VarChar(191)
+
+  tenantId   Int
+  employeeId String @db.VarChar(191)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([tenantId])
+  @@index([employeeId])
 }
 
 /// 신규 상사에게 주는 v1 모듈 — Tenant.modules 기본값으로 쓴다.

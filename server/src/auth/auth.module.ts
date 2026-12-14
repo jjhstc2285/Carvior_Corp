@@ -24,6 +24,8 @@ import { RedisModule } from '../redis/redis.module';
   ],
   controllers: [AuthController],
   providers: [AuthService, JwtStrategy],
-  exports: [AuthService],
+  // JwtModule 도 내보낸다 — 상사 미들웨어(TenantsModule)가 같은 비밀키로 토큰을 읽어야 한다.
+  // 거기서 따로 설정하면 비밀키가 두 군데로 갈려서 한쪽만 바뀌는 날이 온다.
+  exports: [AuthService, JwtModule],
 })
 export class AuthModule {}

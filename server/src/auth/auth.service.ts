@@ -301,7 +301,9 @@ export class AuthService {
     }
 
     return {
-      accessToken: this.jwt.sign({ sub: employee.id }),
+      // tid = 이 사람이 어느 상사인가. 상사마다 DB 가 갈려서, 토큰 검사(jwt.strategy)가
+      // 직원을 읽기 전에 어느 DB 인지부터 정해져야 한다. 그 값이 여기서 실려 나간다.
+      accessToken: this.jwt.sign({ sub: employee.id, tid: employee.tenantId }),
       user: {
         id: employee.id,
         name: employee.name,

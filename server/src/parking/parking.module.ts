@@ -36,6 +36,7 @@ import { RealtimeModule } from '../realtime/realtime.module';
 import { PushModule } from '../push/push.module';
 import { PushService } from '../push/push.service';
 import { TelegramService } from '../telegram/telegram.module';
+import { runForAnyone } from '../tenants/tenant-context';
 
 // ── DTO ──────────────────────────────
 
@@ -670,7 +671,7 @@ export class ReinspectionReminderService implements OnModuleInit, OnModuleDestro
       this.logger.log('REINSPECT_REMINDER_HOUR 가 꺼져 있어 재검 알림을 보내지 않습니다.');
       return;
     }
-    this.timer = setInterval(() => void this.tick(hour), 30 * 60 * 1000);
+    this.timer = setInterval(() => void runForAnyone(() => this.tick(hour)), 30 * 60 * 1000);
     this.timer.unref?.();
     this.logger.log(`재검 확인 매일 ${hour}시`);
   }

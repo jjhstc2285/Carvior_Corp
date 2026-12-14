@@ -24,6 +24,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.service';
 import { formatDateOnly, toDateOnly } from '../common/date.util';
 import { normalizePlate } from '../vehicles/vehicle.rules';
+import { runForAnyone } from '../tenants/tenant-context';
 
 /**
  * 상품화 차량 사진.
@@ -114,7 +115,7 @@ export class VehiclePhotosService implements OnModuleInit {
    */
   onModuleInit(): void {
     const run = () =>
-      void this.sweepOld().catch((e: Error) => this.logger.warn(`사진 정리에 실패했습니다: ${e.message}`));
+      void runForAnyone(() => this.sweepOld()).catch((e: Error) => this.logger.warn(`사진 정리에 실패했습니다: ${e.message}`));
     run();
     setInterval(run, 24 * 60 * 60 * 1000).unref();
   }

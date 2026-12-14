@@ -34,6 +34,7 @@ import { inferBodyType } from '../vehicles/body-type';
 import { CarviorModule, CarviorService, type CarviorContract } from '../carvior/carvior.module';
 import { TelegramService } from '../telegram/telegram.module';
 import { purchaseCardText, type PurchaseCardRow } from './purchase-card';
+import { runForAnyone } from '../tenants/tenant-context';
 
 /** 카비어는 만원, 매입 관리는 원으로 적는다. */
 const WON_PER_MANWON = 10000;
@@ -1369,7 +1370,7 @@ export class CarviorAutoImportService implements OnModuleInit, OnModuleDestroy {
 
     // 서버가 막 뜬 순간엔 DB 연결이 아직 자리를 잡는 중이라 조금 두고 시작한다.
     setTimeout(() => void this.tick(), 30_000).unref?.();
-    this.timer = setInterval(() => void this.tick(), minutes * 60_000);
+    this.timer = setInterval(() => void runForAnyone(() => this.tick()), minutes * 60_000);
     this.timer.unref?.();
     this.logger.log(`카비어 자동 등록 ${minutes}분마다`);
   }

@@ -13,6 +13,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { formatDateOnly } from '../common/date.util';
 import { matchSlots, missingFromBoard, plateKey, tailOf, type BoardSlot, type StockVehicle } from './parkboard.rules';
 import { TelegramService } from '../telegram/telegram.module';
+import { runForAnyone } from '../tenants/tenant-context';
 
 /**
  * 주차위치 현황판 읽어오기.
@@ -362,10 +363,10 @@ export class KeyWatcher implements OnModuleInit, OnModuleDestroy {
       this.logger.log('TELEGRAM_KEY_ALERT=0 이라 키 불출 알림을 보내지 않습니다.');
       return;
     }
-    this.timer = setInterval(() => void this.tick(), POLL_MINUTES * 60 * 1000);
+    this.timer = setInterval(() => void runForAnyone(() => this.tick()), POLL_MINUTES * 60 * 1000);
     this.timer.unref?.();
     // 뜨자마자 한 번 읽어서 지금 상태를 기억해 둔다(알리지는 않는다)
-    void this.tick();
+    void runForAnyone(() => this.tick());
     this.logger.log(`키 불출 알림 ${POLL_MINUTES}분마다`);
   }
 
