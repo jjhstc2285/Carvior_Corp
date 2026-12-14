@@ -1,11 +1,14 @@
-import { BadRequestException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { AuthProvider, Employee, Role, SignupStatus } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import { createHash, randomBytes } from 'node:crypto';
+import { ControlPrismaService } from '../prisma/control-prisma.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
 import { StorageService } from '../storage/storage.service';
+import { TenantClientRegistry } from '../tenants/tenant-client.registry';
+import { requireTenantId, runForTenant } from '../tenants/tenant-context';
 import type { ChangePasswordDto, LoginDto, SocialLoginDto } from './dto/login.dto';
 import type { OwnerSignupDto, ReviewSignupDto, SignupDto } from './dto/signup.dto';
 import { parseModules } from '../tenants/tenant.const';
@@ -36,12 +39,63 @@ export interface LoginResult {
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwt: JwtService,
     private readonly redis: RedisService,
     private readonly storage: StorageService,
+    /** 상사 명단·개설 신청·로그인 색인 — 상사와 무관하게 늘 같은 DB 를 본다. */
+    private readonly control: ControlPrismaService,
+    private readonly registry: TenantClientRegistry,
   ) {}
+
+  // ── 상사 가리기 ───────────────────────────────
+
+  /**
+   * 로그인 수단으로 "어느 상사 사람인가"를 가린다.
+   *
+   * 아이디·비번만 받은 요청은 어느 상사 DB 를 뒤질지 모른다. 색인에서 찾고,
+   * 없으면 **상사가 하나뿐일 때만** 그것으로 친다.
+   *
+   * 이 되돌이가 안전한 이유: 상사가 둘이 되는 순간 soleTenantId() 가 null 을 주고
+   * 여기서 거절한다. 즉 스스로 멈춘다 — 아무 상사나 골라 주는 일이 생기지 않는다.
+   */
+  private async tenantForAuthKey(authKey: string): Promise<number> {
+    const found = await this.control.loginDirectory.findUnique({
+      where: { authKey },
+      select: { tenantId: true },
+    });
+    if (found) return found.tenantId;
+
+    const sole = await this.registry.soleTenantId();
+    if (sole == null) {
+      // 상사가 둘 이상인데 색인에 없다 = 어느 상사 사람인지 알 길이 없다.
+      throw new UnauthorizedException('아이디 또는 비밀번호가 올바르지 않습니다.');
+    }
+    return sole;
+  }
+
+  /**
+   * 색인에 한 줄 적어 둔다(이미 있으면 갱신).
+   *
+   * 로그인에 성공했는데 색인에 없었다면 그때 채워 넣는다 — 상사가 하나일 때 넘어간
+   * 사람들이 둘째 상사가 생긴 뒤에 못 들어오는 일이 없게. 스스로 아문다.
+   */
+  private async indexLogin(authKey: string, tenantId: number, employeeId: string): Promise<void> {
+    try {
+      await this.control.loginDirectory.upsert({
+        where: { authKey },
+        create: { authKey, tenantId, employeeId },
+        update: { tenantId, employeeId },
+      });
+    } catch (e) {
+      // 색인을 못 적었다고 로그인을 막지 않는다 — 다음 로그인에서 다시 시도한다.
+      // (다만 남겨야 한다. 이게 계속 찍히면 둘째 상사를 열기 전에 봐야 한다)
+      this.logger.warn(`로그인 색인을 적지 못했습니다(${authKey}): ${(e as Error).message}`);
+    }
+  }
 
   // ── 회원가입 신청 ──────────────────────────────
 
@@ -54,14 +108,39 @@ export class AuthService {
    * 비밀번호는 이 시점에 이미 해시한다. 승인을 기다리는 동안에도 평문이 남지 않게.
    */
   async signup(dto: SignupDto) {
+    /*
+      어느 상사에 넣을 신청인가.
+
+      지금 가입 화면에는 상사를 고르는 칸이 없다 — 상사가 하나뿐이라 물을 필요가 없었다.
+      상사가 둘이 되면 물어야 하고, 묻기 전까지는 **받지 않는 편이 맞다.** 아무 상사에나
+      넣어 두면 엉뚱한 상사 관리자 화면에 남의 신청이 뜬다.
+    */
+    const tenantId = await this.registry.soleTenantId();
+    if (tenantId == null) {
+      throw new BadRequestException(
+        '어느 상사로 가입하실지 확인이 필요합니다. 상사 대표님이나 사무장님께 계정을 요청해 주세요.',
+      );
+    }
+
+    return runForTenant(tenantId, () => this.signupInTenant(dto));
+  }
+
+  private async signupInTenant(dto: SignupDto) {
     const loginId = dto.loginId.trim().toLowerCase();
 
-    // 이미 쓰는 아이디인지는 직원 계정과 대기 중 신청을 모두 봐야 한다.
-    const [taken, pending] = await Promise.all([
+    /*
+      이미 쓰는 아이디인지 — 세 군데를 봐야 한다.
+
+      색인(LoginDirectory)까지 보는 이유: 주소를 하나로 쓰기 때문에 아이디는 **전 상사를
+      통틀어** 유일해야 한다. 이 상사 DB 만 보고 받아 주면, 승인하는 순간 색인에 못 넣고
+      (PRIMARY KEY 충돌) 그 사람은 영영 로그인을 못 한다.
+    */
+    const [taken, pending, indexed] = await Promise.all([
       this.prisma.employee.findUnique({ where: { loginId }, select: { id: true } }),
       this.prisma.signupRequest.findUnique({ where: { loginId }, select: { id: true, status: true } }),
+      this.control.loginDirectory.findUnique({ where: { authKey: `local:${loginId}` }, select: { authKey: true } }),
     ]);
-    if (taken || (pending && pending.status !== SignupStatus.REJECTED)) {
+    if (taken || indexed || (pending && pending.status !== SignupStatus.REJECTED)) {
       throw new BadRequestException('이미 사용 중인 아이디입니다.');
     }
 
@@ -107,7 +186,8 @@ export class AuthService {
     // 사업자등록번호도 같은 이유로 숫자만 남긴다 — 000-00-00000 과 0000000000 을 같게 본다.
     const bizNumber = dto.bizNumber.replace(/[^0-9]/g, '');
 
-    const pending = await this.prisma.ownerSignupRequest.findFirst({
+    // 상사 개설 신청은 상사가 아직 없을 때 들어온다 — 상사 DB 가 아니라 명단 DB 에 쌓는다.
+    const pending = await this.control.ownerSignupRequest.findFirst({
       where: { phone, status: SignupStatus.PENDING },
       select: { id: true },
     });
@@ -120,7 +200,7 @@ export class AuthService {
     // 사업자등록증이 없는 줄이 남고, 관리자는 "첨부했다는데 없다"를 보게 된다.
     const bizLicenseKey = await this.storage.savePrivate(file, 'biz-license');
 
-    await this.prisma.ownerSignupRequest.create({
+    await this.control.ownerSignupRequest.create({
       data: {
         shopName: dto.shopName.trim(),
         ownerName: dto.ownerName.trim(),
@@ -169,7 +249,7 @@ export class AuthService {
    *   첨부가 있는지만 알려주고, 내용은 /auth/owner-signups/:id/license 로 받는다.
    */
   async listOwnerSignups(status?: SignupStatus) {
-    const rows = await this.prisma.ownerSignupRequest.findMany({
+    const rows = await this.control.ownerSignupRequest.findMany({
       where: status ? { status } : {},
       orderBy: { createdAt: 'desc' },
     });
@@ -184,7 +264,7 @@ export class AuthService {
    * 무관하게 열리기 때문이다.
    */
   async ownerSignupLicense(id: string) {
-    const row = await this.prisma.ownerSignupRequest.findUnique({
+    const row = await this.control.ownerSignupRequest.findUnique({
       where: { id },
       select: { bizLicenseKey: true, shopName: true },
     });
@@ -262,8 +342,11 @@ export class AuthService {
     const taken = await this.prisma.employee.findUnique({ where: { loginId: req.loginId }, select: { id: true } });
     if (taken) throw new BadRequestException('이미 사용 중인 아이디입니다. 신청을 반려해 주세요.');
 
-    await this.prisma.$transaction(async (tx) => {
-      await tx.employee.create({
+    // 승인한 관리자가 속한 상사 = 이 직원이 들어갈 상사.
+    const tenantId = requireTenantId();
+
+    const created = await this.prisma.$transaction(async (tx) => {
+      const employee = await tx.employee.create({
         data: {
           name: req.name,
           position: req.position || '사원',
@@ -273,16 +356,37 @@ export class AuthService {
           provider: AuthProvider.LOCAL,
           loginId: req.loginId,
           passwordHash: req.passwordHash,
+          /*
+            상사를 박아 둔다.
+
+            상사마다 DB 가 갈렸으니 이 칸은 없어도 될 것 같지만, 로그인 토큰의 tid 를
+            여기서 읽는다(issue()). 기본값 1 로 두면 2번 상사 직원의 토큰에 1 이 실려
+            나가서 애니원 자료를 보게 된다.
+          */
+          tenantId,
           ...(req.phone ? { phones: { create: [{ number: req.phone, sortOrder: 0 }] } } : {}),
         },
+        select: { id: true, loginId: true },
       });
-
 
       await tx.signupRequest.update({
         where: { id },
         data: { status: SignupStatus.APPROVED, reviewedAt: new Date(), reviewNote: dto.note ?? null },
       });
+      return employee;
     });
+
+    /*
+      색인에 올린다 — 이게 없으면 방금 승인한 사람이 로그인을 못 한다.
+
+      ⚠ 트랜잭션 밖이다. 색인은 **다른 DB**(명단 DB)에 있어서 같은 트랜잭션으로 묶을 수
+        없다. 그래서 여기서 실패하면 직원은 생겼는데 색인만 없는 상태가 된다 —
+        그 경우를 위해 로그인 쪽에 "상사가 하나뿐이면 그것으로 치고 색인을 메꾼다"를 둬서
+        스스로 아물게 했다. 상사가 둘 이상이면 아물지 않으니 경고 로그를 봐야 한다.
+    */
+    if (created.loginId) {
+      await this.indexLogin(`local:${created.loginId}`, tenantId, created.id);
+    }
 
     // 명단이 캐시돼 있어 안 비우면 방금 승인한 사람이 화면에 안 뜬다.
     await this.redis.del('employees:list');
@@ -292,7 +396,7 @@ export class AuthService {
   private async issue(employee: Employee): Promise<LoginResult> {
     // 모듈 구성은 상사마다 다르다. 토큰에 담지 않고 매번 읽는다 — 모듈을 켜 줬는데
     // 다시 로그인해야 보이면, 그걸 "안 켜졌다"로 받아들인다.
-    const tenant = await this.prisma.tenant.findUnique({
+    const tenant = await this.control.tenant.findUnique({
       where: { id: employee.tenantId },
       select: { id: true, code: true, name: true, modules: true, active: true },
     });
@@ -321,19 +425,31 @@ export class AuthService {
     };
   }
 
-  /** 관리자 계정 로그인 */
+  /**
+   * 관리자 계정 로그인.
+   *
+   * 상사마다 DB 가 갈려서, 직원을 읽기 전에 **어느 상사인지부터** 가려야 한다.
+   * 색인에서 찾고(없으면 상사가 하나뿐일 때만 그것으로), 그 상사 DB 에서 직원을 읽는다.
+   */
   async login({ loginId, password }: LoginDto): Promise<LoginResult> {
-    const employee = await this.prisma.employee.findUnique({ where: { loginId } });
+    const authKey = `local:${loginId}`;
+    const tenantId = await this.tenantForAuthKey(authKey);
 
-    // 아이디가 틀렸는지 비밀번호가 틀렸는지 구분해서 알려주지 않는다(계정 존재 여부 노출 방지).
-    if (!employee?.passwordHash || !(await bcrypt.compare(password, employee.passwordHash))) {
-      throw new UnauthorizedException('아이디 또는 비밀번호가 올바르지 않습니다.');
-    }
-    if (!employee.active) {
-      throw new UnauthorizedException('사용할 수 없는 계정입니다.');
-    }
+    return runForTenant(tenantId, async () => {
+      const employee = await this.prisma.employee.findUnique({ where: { loginId } });
 
-    return this.issue(employee);
+      // 아이디가 틀렸는지 비밀번호가 틀렸는지 구분해서 알려주지 않는다(계정 존재 여부 노출 방지).
+      if (!employee?.passwordHash || !(await bcrypt.compare(password, employee.passwordHash))) {
+        throw new UnauthorizedException('아이디 또는 비밀번호가 올바르지 않습니다.');
+      }
+      if (!employee.active) {
+        throw new UnauthorizedException('사용할 수 없는 계정입니다.');
+      }
+
+      // 색인에 없어서 "상사가 하나뿐" 규칙으로 들어온 경우를 여기서 메꾼다.
+      await this.indexLogin(authKey, employee.tenantId, employee.id);
+      return this.issue(employee);
+    });
   }
 
   /**
@@ -344,26 +460,35 @@ export class AuthService {
    */
   async socialLogin(dto: SocialLoginDto): Promise<LoginResult | { linked: false; pendingToken: string }> {
     const provider = dto.provider as AuthProvider;
-    const employee = await this.prisma.employee.findUnique({
-      where: { provider_providerId: { provider, providerId: dto.providerId } },
+    const authKey = `${provider}:${dto.providerId}`;
+    const tenantId = await this.tenantForAuthKey(authKey);
+
+    return runForTenant(tenantId, async () => {
+      const employee = await this.prisma.employee.findUnique({
+        where: { provider_providerId: { provider, providerId: dto.providerId } },
+      });
+
+      if (employee) {
+        if (!employee.active) throw new UnauthorizedException('사용할 수 없는 계정입니다.');
+        await this.indexLogin(authKey, employee.tenantId, employee.id);
+        return this.issue(employee);
+      }
+
+      // 아직 직원과 연결 안 된 소셜 계정 — 연결 단계에서만 쓸 수 있는 단기 토큰을 준다.
+      //
+      // tid 를 같이 담는다. 연결 단계(linkEmployee)도 어느 상사 DB 에서 직원을 찾을지
+      // 알아야 하는데, 그때는 아이디도 색인도 없어서 이 토큰 말고는 단서가 없다.
+      const pendingToken = this.jwt.sign(
+        { provider, providerId: dto.providerId, name: dto.name, pending: true, tid: tenantId },
+        { expiresIn: '10m' },
+      );
+      return { linked: false, pendingToken };
     });
-
-    if (employee) {
-      if (!employee.active) throw new UnauthorizedException('사용할 수 없는 계정입니다.');
-      return this.issue(employee);
-    }
-
-    // 아직 직원과 연결 안 된 소셜 계정 — 연결 단계에서만 쓸 수 있는 단기 토큰을 준다.
-    const pendingToken = this.jwt.sign(
-      { provider, providerId: dto.providerId, name: dto.name, pending: true },
-      { expiresIn: '10m' },
-    );
-    return { linked: false, pendingToken };
   }
 
   /** 소셜 계정을 사내 직원과 연결 */
   async linkEmployee(pendingToken: string, employeeId: string): Promise<LoginResult> {
-    let payload: { provider: AuthProvider; providerId: string; pending?: boolean };
+    let payload: { provider: AuthProvider; providerId: string; pending?: boolean; tid?: number };
     try {
       payload = this.jwt.verify(pendingToken);
     } catch {
@@ -371,17 +496,26 @@ export class AuthService {
     }
     if (!payload.pending) throw new BadRequestException('잘못된 요청입니다.');
 
-    const employee = await this.prisma.employee.findUnique({ where: { id: employeeId } });
-    if (!employee) throw new NotFoundException('해당 직원을 찾을 수 없습니다.');
-    if (employee.providerId) {
-      throw new BadRequestException('이미 다른 소셜 계정과 연결된 직원입니다.');
-    }
+    // 어느 상사 DB 에서 직원을 찾을지는 이 토큰에만 적혀 있다(소셜 연결 단계에는
+    // 아이디도 색인도 없다). 없으면 상사가 하나뿐일 때만 그것으로 친다.
+    const tenantId = payload.tid ?? (await this.registry.soleTenantId());
+    if (tenantId == null) throw new UnauthorizedException('다시 로그인해 주세요.');
 
-    const updated = await this.prisma.employee.update({
-      where: { id: employeeId },
-      data: { provider: payload.provider, providerId: payload.providerId },
+    return runForTenant(tenantId, async () => {
+      const employee = await this.prisma.employee.findUnique({ where: { id: employeeId } });
+      if (!employee) throw new NotFoundException('해당 직원을 찾을 수 없습니다.');
+      if (employee.providerId) {
+        throw new BadRequestException('이미 다른 소셜 계정과 연결된 직원입니다.');
+      }
+
+      const updated = await this.prisma.employee.update({
+        where: { id: employeeId },
+        data: { provider: payload.provider, providerId: payload.providerId },
+      });
+      // 이제 이 소셜 계정으로도 들어오므로 색인에 올려 둔다.
+      await this.indexLogin(`${payload.provider}:${payload.providerId}`, updated.tenantId, updated.id);
+      return this.issue(updated);
     });
-    return this.issue(updated);
   }
 
   async changePassword(employeeId: string, dto: ChangePasswordDto): Promise<void> {

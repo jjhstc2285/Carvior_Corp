@@ -19,6 +19,7 @@ import { Role } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CurrentUser, type AuthUser } from '../auth/current-user.decorator';
 import { SEED_PARKING_LOTS } from './seed';
+import { runForAnyone } from '../tenants/tenant-context';
 
 /**
  * 주차장 구조 — 어떤 주차장에 어떤 구역이 몇 줄로 있는가.
@@ -69,6 +70,9 @@ export class ParkingLayoutService implements OnModuleInit {
    * 한 줄이라도 있으면 사람이 손댄 것으로 보고 그대로 둔다.
    */
   async onModuleInit(): Promise<void> {
+    // 뜰 때 한 번 도는 자리라 요청이 아니다 — "어느 상사인가"가 없어서 못 박아 줘야 한다.
+    // 주차장 구조는 애니원 단지에 맞춘 것이라 신규 상사에게는 모듈 자체가 안 켜진다.
+    await runForAnyone(async () => {
     try {
       const count = await this.prisma.parkingLotLayout.count();
       if (count > 0) return;
@@ -90,6 +94,7 @@ export class ParkingLayoutService implements OnModuleInit {
       // 못 넣어도 서버는 떠야 한다 — 화면이 코드에 있던 구조로 돌아간다
       this.logger.warn(`주차장 구조를 처음 넣지 못했습니다: ${(e as Error).message}`);
     }
+    });
   }
 
   async findAll() {

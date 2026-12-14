@@ -1,7 +1,9 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Role } from '@prisma/client';
+import { ControlPrismaService } from '../prisma/control-prisma.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
+import { requireTenantId } from '../tenants/tenant-context';
 import type { CreateEmployeeDto, UpdateEmployeeDto } from './dto/employee.dto';
 
 const LIST_CACHE_KEY = 'employees:list';
@@ -25,9 +27,13 @@ export interface EmployeeView {
 
 @Injectable()
 export class EmployeesService {
+  private readonly logger = new Logger(EmployeesService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly redis: RedisService,
+    /** 로그인 색인은 상사와 무관한 명단 DB 에 있다 — 직원을 지울 때 같이 지워야 한다. */
+    private readonly control: ControlPrismaService,
   ) {}
 
   private readonly select = {
@@ -120,6 +126,14 @@ export class EmployeesService {
         department: dto.department ?? null,
         role: dto.role ?? Role.EMPLOYEE,
         active: dto.active ?? true,
+        /*
+          상사를 박아 둔다.
+
+          상사마다 DB 가 갈렸으니 없어도 될 것 같지만, 로그인 토큰의 tid 를 이 칸에서
+          읽는다(auth.service 의 issue()). 기본값 1 로 두면 2번 상사 직원의 토큰에 1 이
+          실려 나가서 애니원 자료를 보게 된다.
+        */
+        tenantId: requireTenantId(),
         phones: { create: (dto.phones ?? []).map((number, sortOrder) => ({ number, sortOrder })) },
       },
       select: this.select,
@@ -217,6 +231,22 @@ export class EmployeesService {
       this.prisma.employee.delete({ where: { id } }),
     ]);
 
+    /*
+      로그인 색인에서도 뺀다.
+
+      안 빼면 그 아이디가 영영 묶인 채로 남는다 — 아이디는 전 상사를 통틀어 유일해야 해서,
+      남아 있으면 같은 아이디를 다시 못 쓰고, 더 나쁘게는 없는 직원을 가리키는 줄이
+      로그인 요청을 엉뚱한 상사 DB 로 보낸다.
+
+      ⚠ 위 트랜잭션 밖이다. 색인은 다른 DB(명단 DB)라 같이 묶을 수 없다. 실패해도 삭제를
+        되돌리지 않고 로그만 남긴다 — 직원은 이미 지워졌고, 남은 색인 줄은 사람이 치우면 된다.
+    */
+    try {
+      await this.control.loginDirectory.deleteMany({ where: { employeeId: id } });
+    } catch (e) {
+      this.logger.warn(`로그인 색인을 지우지 못했습니다(직원 ${id}): ${(e as Error).message}`);
+    }
+
     await this.invalidate();
     return { moved: total };
   }
@@ -233,7 +263,7 @@ export class EmployeesService {
     if (found) return found.id;
 
     const made = await this.prisma.employee.create({
-      data: { name, position: '퇴사', active: false, role: Role.EMPLOYEE },
+      data: { name, position: '퇴사', active: false, role: Role.EMPLOYEE, tenantId: requireTenantId() },
       select: { id: true },
     });
     return made.id;

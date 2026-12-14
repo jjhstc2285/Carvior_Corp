@@ -4,6 +4,7 @@ import { OnGatewayConnection, OnGatewayDisconnect, WebSocketGateway, WebSocketSe
 import { Role } from '@prisma/client';
 import type { Server, Socket } from 'socket.io';
 import { PrismaService } from '../prisma/prisma.service';
+import { ANYONE_TENANT_ID, currentTenantId, runForTenant } from '../tenants/tenant-context';
 
 /** 브라우저가 듣는 이벤트 이름 — 프론트 src/lib/socket.ts 와 맞춰야 한다. */
 export const REALTIME_EVENT = {
@@ -36,7 +37,22 @@ function employeeRoom(employeeId: string): string {
   return `employee:${employeeId}`;
 }
 
-const ADMIN_ROOM = 'role:admin';
+/**
+ * 관리자방·전체방은 **상사마다 따로**다.
+ *
+ * 하나로 두면 2번 상사 관리자가 애니원 관리자와 같은 방에 들어가서, 애니원의 근태 승인
+ * 알림을 그대로 받는다. 웹소켓은 요청이 아니라서 미들웨어도 가드도 안 타고, 그래서
+ * 이 구멍은 화면 어디에도 안 드러난다 — 방 이름으로 갈라 두는 게 유일한 방어다.
+ *
+ * 개인방(employeeRoom)은 가르지 않아도 된다 — 직원 id 가 cuid 라 상사끼리 겹치지 않는다.
+ */
+function adminRoom(tenantId: number): string {
+  return `t${tenantId}:role:admin`;
+}
+
+function tenantRoom(tenantId: number): string {
+  return `t${tenantId}:all`;
+}
 
 /**
  * 실시간 알림 게이트웨이.
@@ -71,31 +87,39 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
     }
 
     let employeeId: string;
+    let tenantId: number;
     try {
-      const payload = this.jwt.verify<{ sub: string; pending?: boolean }>(token);
+      const payload = this.jwt.verify<{ sub: string; pending?: boolean; tid?: number }>(token);
       // 소셜 연결 대기용 단기 토큰으로는 실시간 채널을 못 쓰게 막는다.
       if (payload.pending || !payload.sub) throw new Error('invalid token');
       employeeId = payload.sub;
+      // 웹소켓은 express 미들웨어를 안 탄다 — 상사를 여기서 직접 꺼내야 한다.
+      // tid 없는 옛 토큰은 1번(애니원)이다. 두 번째 상사를 열기 전에 이 되돌이도 지울 것.
+      tenantId = payload.tid ?? ANYONE_TENANT_ID;
     } catch {
       client.disconnect(true);
       return;
     }
 
     // 토큰이 살아 있어도 퇴사 처리된 계정이면 붙이지 않는다.
-    const employee = await this.prisma.employee.findUnique({
-      where: { id: employeeId },
-      select: { id: true, role: true, active: true },
-    });
+    const employee = await runForTenant(tenantId, () =>
+      this.prisma.employee.findUnique({
+        where: { id: employeeId },
+        select: { id: true, role: true, active: true },
+      }),
+    );
     if (!employee?.active) {
       client.disconnect(true);
       return;
     }
 
     client.data.employeeId = employee.id;
+    client.data.tenantId = tenantId;
     await client.join(employeeRoom(employee.id));
-    if (employee.role === Role.ADMIN) await client.join(ADMIN_ROOM);
+    await client.join(tenantRoom(tenantId));
+    if (employee.role === Role.ADMIN) await client.join(adminRoom(tenantId));
 
-    this.logger.log(`연결: ${employee.id}${employee.role === Role.ADMIN ? ' (관리자)' : ''}`);
+    this.logger.log(`연결: ${employee.id} (${tenantId}번 상사)${employee.role === Role.ADMIN ? ' 관리자' : ''}`);
   }
 
   handleDisconnect(client: Socket): void {
@@ -117,9 +141,26 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
     this.server?.to(employeeIds.map(employeeRoom)).emit(event, payload);
   }
 
-  /** 관리자 전원 — 누가 관리자인지 조회하지 않아도 되게 접속 때 방에 넣어둔다. */
+  /** 그 상사의 관리자 전원 — 누가 관리자인지 조회하지 않아도 되게 접속 때 방에 넣어둔다. */
   toAdmins(event: RealtimeEvent, payload: unknown): void {
-    this.server?.to(ADMIN_ROOM).emit(event, payload);
+    const tenantId = this.senderTenant('toAdmins');
+    if (tenantId == null) return;
+    this.server?.to(adminRoom(tenantId)).emit(event, payload);
+  }
+
+  /**
+   * 보내는 쪽의 상사.
+   *
+   * 못 알아내면 **보내지 않는다.** 알림은 원래 못 받으면 사라지는 것이라(탭이 닫혀 있으면
+   * 그냥 사라진다) 안 보내도 자료는 DB 에 남는다. 반대로 상사를 모르는 채로 보내면 남의
+   * 상사 화면에 뜬다 — 그쪽이 훨씬 나쁘다.
+   */
+  private senderTenant(where: string): number | null {
+    const tenantId = currentTenantId();
+    if (tenantId == null) {
+      this.logger.warn(`상사를 몰라 실시간 알림을 보내지 않았습니다 (${where}).`);
+    }
+    return tenantId;
   }
 
   /**
@@ -127,7 +168,10 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
    * 개인 알림에는 쓰지 않는다 — 남의 알림까지 가면 안 된다.
    */
   toAll(event: RealtimeEvent, payload: unknown): void {
-    this.server?.emit(event, payload);
+    // "접속한 사람 전원"은 이제 **그 상사의** 전원이다. 전체로 쏘면 남의 상사 화면이 같이 바뀐다.
+    const tenantId = this.senderTenant('toAll');
+    if (tenantId == null) return;
+    this.server?.to(tenantRoom(tenantId)).emit(event, payload);
   }
 
   /** 토큰은 handshake.auth 로 받는 게 기본이고, 쿼리스트링도 허용한다(디버깅 편의). */

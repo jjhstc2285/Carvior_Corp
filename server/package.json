@@ -16,7 +16,8 @@
     "seed:admin": "ts-node prisma/seed-admin.ts",
     "seed:test": "ts-node prisma/seed-test-accounts.ts",
     "seed:logins": "ts-node prisma/seed-employee-logins.ts",
-    "reset:password": "ts-node prisma/reset-password.ts"
+    "reset:password": "ts-node prisma/reset-password.ts",
+    "check:routing": "node scripts/check-tenant-routing.js"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1012.0",
