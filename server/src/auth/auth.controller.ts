@@ -179,6 +179,18 @@ export class AuthController {
     return this.auth.socialLogin(dto);
   }
 
+  /**
+   * carvior.store 에서 넘어오신 분 — 표 하나로 들어오신다.
+   *
+   * 저쪽에 이미 로그인해 계신 분이라 여기서 또 로그인하실 이유가 없다.
+   * 표는 90초짜리고, 주소 뒤(#)에 실려 와서 서버 기록에는 남지 않는다.
+   */
+  @Public()
+  @Post('carvior')
+  @HttpCode(200)
+  carvior(@Body() body: { token?: string }) {
+    return this.auth.carviorLogin((body?.token ?? '').trim());
+  }
   @Public()
   @Post('link')
   @HttpCode(200)

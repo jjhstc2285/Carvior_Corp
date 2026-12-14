@@ -215,6 +215,8 @@ export interface CarviorInspection {
 /** carvior.store 회원 조회 결과 — 저쪽이 내보내는 것만 담는다. */
 export interface CarviorUserLookup {
   found: boolean;
+  /** carvior 회원번호 — 표로 넘어오신 분을 가리는 열쇠(`CARVIOR:<번호>`). */
+  userId?: number;
   name?: string;
   phone?: string;
   /** 딜러 신청 때 적으신 상호. 어느 상사 사람인지 가리는 열쇠가 이것이다. */
@@ -281,6 +283,33 @@ export class CarviorService {
       return (await res.json()) as CarviorUserLookup;
     } catch (e) {
       this.logger.warn(`carvior 에 회원을 물어보지 못했습니다: ${(e as Error).message}`);
+      return null;
+    }
+  }
+
+  /**
+   * carvior.store 에서 끊어 준 표가 진짜인지 묻고, 누구인지 받아 온다.
+   *
+   * 표를 여기서 직접 열어 보지 않는다. 비밀키가 저쪽 것이라 가져와야 하는데,
+   * 그러면 두 서버가 같은 비밀키를 들고 있게 되고 한쪽이 새면 양쪽이 샌다.
+   * 묻는 쪽이 느려도 로그인할 때 한 번뿐이다.
+   */
+  async verifyHandoff(token: string): Promise<CarviorUserLookup | null> {
+    if (!this.lookupKey) return null;
+
+    const params = new URLSearchParams({ token });
+    try {
+      const res = await fetch(`${this.baseUrl}/api/v1/internal/biz/handoff-verify?${params}`, {
+        headers: { 'x-internal-key': this.lookupKey },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!res.ok) {
+        this.logger.warn(`carvior 표 확인이 거절됐습니다(${res.status}).`);
+        return null;
+      }
+      return (await res.json()) as CarviorUserLookup;
+    } catch (e) {
+      this.logger.warn(`carvior 에 표를 확인하지 못했습니다: ${(e as Error).message}`);
       return null;
     }
   }

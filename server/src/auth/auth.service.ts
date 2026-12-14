@@ -19,7 +19,7 @@ import { TenantClientRegistry } from '../tenants/tenant-client.registry';
 import { PLATFORM_TENANT_ID, currentTenantId, requireTenantId, runForTenant } from '../tenants/tenant-context';
 import { TenantProvisionerService } from '../tenants/tenant-provisioner.service';
 import { TelegramService } from '../telegram/telegram.module';
-import { CarviorService } from '../carvior/carvior.module';
+import { CarviorService, type CarviorUserLookup } from '../carvior/carvior.module';
 import { normalizeCompanyName } from './company-name';
 import type { ChangePasswordDto, LoginDto, SocialLoginDto } from './dto/login.dto';
 import type {
@@ -799,6 +799,23 @@ export class AuthService {
     // carvior 쪽 provider 는 소문자다(kakao/naver). 안 맞추면 전부 "모르는 사람"이 된다.
     const found = await this.carvior.lookupUser(provider.toLowerCase(), dto.providerId);
     if (!found?.found) return null;
+    return this.joinWithCarviorProfile(found, provider, dto.providerId, authKey, dto.name);
+  }
+
+  /**
+   * carvior 에서 받아온 사람 정보를 들고 상사에 붙인다.
+   *
+   * 들어오는 길이 둘이라 몸통만 따로 뺐다 — biz 에서 소셜로 누르신 경우와,
+   * carvior.store 에서 표를 들고 넘어오신 경우. 어느 쪽이든 그다음은 똑같다.
+   */
+  private async joinWithCarviorProfile(
+    found: CarviorUserLookup,
+    provider: AuthProvider,
+    providerId: string,
+    authKey: string,
+    fallbackName?: string,
+  ): Promise<LoginResult | SocialLoginApplied | null> {
+    const dto = { providerId, name: fallbackName } as SocialLoginDto;
 
     const company = (found.companyName ?? '').trim();
     if (!company) return null;
@@ -922,6 +939,54 @@ export class AuthService {
       return { linked: false, applied: true, shopName: shop.name };
     });
   }
+  /**
+   * carvior.store 에서 표를 들고 넘어오신 분을 들여보낸다.
+   *
+   * 저쪽에 이미 로그인해 계신 분이라 여기서 또 로그인하실 이유가 없다. 마이페이지
+   * 메뉴의 "카비어 비즈"를 누르시면 90초짜리 표가 주소 뒤(#)에 실려 넘어오고,
+   * 화면이 그걸 떼어 여기로 보낸다.
+   *
+   * 가리는 열쇠는 **carvior 회원번호**다(`CARVIOR:<번호>`). 저쪽 로그인 수단을
+   * 따라가면 이메일로 가입하신 분은 붙일 열쇠가 없어서 받아 드릴 수가 없다.
+   */
+  async carviorLogin(token: string): Promise<LoginResult | SocialLoginApplied> {
+    const found = await this.carvior.verifyHandoff(token);
+    if (!found?.found || !found.userId) {
+      throw new UnauthorizedException('로그인 정보가 만료되었습니다. 카비어에서 다시 눌러 주세요.');
+    }
+
+    const provider = AuthProvider.CARVIOR;
+    const providerId = String(found.userId);
+    const authKey = `${provider}:${providerId}`;
+
+    /*
+      이미 들어오신 적이 있으면 색인이 알고 있다 — 그 상사로 바로 들여보낸다.
+      carvior 쪽 소속이 나중에 바뀌어도 쓰던 분이 막히면 안 된다.
+    */
+    const known = await this.control.loginDirectory.findUnique({
+      where: { authKey },
+      select: { tenantId: true },
+    });
+    if (known) {
+      const employee = await runForTenant(known.tenantId, () =>
+        this.prisma.employee.findUnique({ where: { provider_providerId: { provider, providerId } } }),
+      );
+      if (employee) return runForTenant(known.tenantId, () => this.issueSocial(authKey, employee));
+    }
+
+    const joined = await this.joinWithCarviorProfile(found, provider, providerId, authKey, found.name);
+    if (joined) return joined;
+
+    /*
+      붙일 상사가 없다. 여기서 "다시 로그인하세요"를 띄우면 안 된다 — 로그인은 됐고,
+      우리가 그분 소속을 모르는 것뿐이다. 무엇을 하셔야 하는지로 말한다.
+    */
+    const why = (found.companyName ?? '').trim()
+      ? `카비어에 적어 두신 소속('${(found.companyName ?? '').trim()}')으로 열려 있는 상사를 찾지 못했습니다.`
+      : '카비어에 소속(상호)이 적혀 있지 않습니다.';
+    throw new UnauthorizedException(`${why} 대표님께 문의하시거나, 가입 화면에서 상사를 골라 신청해 주세요.`);
+  }
+
   /** 소셜 계정을 사내 직원과 연결 */
   async linkEmployee(pendingToken: string, employeeId: string): Promise<LoginResult> {
     let payload: { provider: AuthProvider; providerId: string; pending?: boolean; tid?: number };

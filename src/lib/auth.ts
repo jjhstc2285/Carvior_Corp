@@ -84,6 +84,26 @@ export async function loginWithSocial(
   return ok.user;
 }
 
+/**
+ * carvior.store 에서 넘어온 표로 로그인한다.
+ *
+ * 저쪽에 이미 로그인해 계신 분이 마이페이지 메뉴의 "카비어 비즈"를 누르면,
+ * 90초짜리 표가 주소 뒤(#)에 실려 넘어온다. 그걸 떼어 여기로 보낸다.
+ */
+export async function loginWithCarvior(token: string): Promise<AuthUser | AppliedResponse> {
+  const res = await api<LoginResponse | AppliedResponse>('/auth/carvior', {
+    method: 'POST',
+    body: { token },
+    skipAuthRedirect: true,
+  });
+
+  if ('applied' in res) return res;
+
+  const ok = res as LoginResponse;
+  setToken(ok.accessToken);
+  return ok.user;
+}
+
 /** 소셜 계정을 사내 직원과 연결 */
 export async function linkSocialToEmployee(pendingToken: string, employeeId: string): Promise<AuthUser> {
   const res = await api<LoginResponse>('/auth/link', {
