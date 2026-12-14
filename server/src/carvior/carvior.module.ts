@@ -212,6 +212,18 @@ export interface CarviorInspection {
   createdAt: string;
 }
 
+/** carvior.store 회원 조회 결과 — 저쪽이 내보내는 것만 담는다. */
+export interface CarviorUserLookup {
+  found: boolean;
+  name?: string;
+  phone?: string;
+  /** 딜러 신청 때 적으신 상호. 어느 상사 사람인지 가리는 열쇠가 이것이다. */
+  companyName?: string;
+  /** 'none' | 'pending' | 'approved' | 'rejected' */
+  dealerStatus?: string;
+  role?: string;
+}
+
 @Injectable()
 export class CarviorService {
   private readonly logger = new Logger(CarviorService.name);
@@ -220,6 +232,9 @@ export class CarviorService {
   private readonly partner: string;
   private readonly clientId: string;
   private readonly clientSecret: string;
+
+  /** 회원 조회용 내부 열쇠 — 계약·검차용 clientId/Secret 와는 다른 값이다. */
+  private readonly lookupKey: string;
 
   /** 받아둔 토큰과 만료 시각. 1시간짜리라 매번 새로 받으면 호출이 두 배가 된다. */
   private token: string | null = null;
@@ -230,11 +245,44 @@ export class CarviorService {
     this.partner = config.get<string>('CARVIOR_PARTNER', 'anyone-motors');
     this.clientId = config.get<string>('CARVIOR_CLIENT_ID', '');
     this.clientSecret = config.get<string>('CARVIOR_CLIENT_SECRET', '');
+    this.lookupKey = config.get<string>('CARVIOR_LOOKUP_KEY', '').trim();
   }
 
   /** 열쇠가 없으면 기능만 꺼둔다 — 없다고 서버가 안 뜨면 무관한 기능까지 같이 죽는다. */
   get enabled(): boolean {
     return Boolean(this.clientId && this.clientSecret);
+  }
+
+  /**
+   * 이 소셜 계정이 carvior.store 에 있는 사람인지 물어본다.
+   *
+   * 상사 직원분들 상당수가 이미 저쪽에 가입해 딜러 신청까지 해 두셨다. 그분들께
+   * 여기서 아이디를 또 만들게 하고 대표님 승인까지 기다리게 할 이유가 없다 —
+   * 카카오로 들어오시면 신원을 확인해 소속이 맞으면 바로 넣어 드린다.
+   *
+   * ⚠ 못 찾았을 때와 **물어보지 못했을 때**를 구분해서 돌려준다. 저쪽이 잠깐 죽은 걸
+   *   "모르는 사람"으로 치면, 이미 소속이 등록된 분이 조용히 신청 대기로 떨어진다.
+   *   null = 물어보지 못함, { found: false } = 저쪽에 없는 사람.
+   */
+  async lookupUser(provider: string, providerId: string): Promise<CarviorUserLookup | null> {
+    // 열쇠가 없으면 연동만 꺼둔다. 가입 자체는 기존 길(대표님 승인)로 그대로 된다.
+    if (!this.lookupKey) return null;
+
+    const params = new URLSearchParams({ provider, providerId });
+    try {
+      const res = await fetch(`${this.baseUrl}/api/v1/internal/biz/user-lookup?${params}`, {
+        headers: { 'x-internal-key': this.lookupKey },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!res.ok) {
+        this.logger.warn(`carvior 회원 조회가 거절됐습니다(${res.status}).`);
+        return null;
+      }
+      return (await res.json()) as CarviorUserLookup;
+    } catch (e) {
+      this.logger.warn(`carvior 에 회원을 물어보지 못했습니다: ${(e as Error).message}`);
+      return null;
+    }
   }
 
   async findContracts(): Promise<CarviorContract[]> {

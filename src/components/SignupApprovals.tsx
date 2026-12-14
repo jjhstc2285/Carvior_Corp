@@ -6,7 +6,12 @@ import { alertError, alertSuccess, confirmDanger } from '../lib/alert';
 
 interface SignupRequest {
   id: string;
-  loginId: string;
+  /** 카카오로 들어오신 분은 없다 — 아이디를 만들지 않으셨다. */
+  loginId: string | null;
+  /** 'KAKAO' | 'NAVER' | 'LOCAL' — 카카오로 올라온 신청인지 가린다. */
+  provider: string | null;
+  /** carvior.store 에 적어 두신 상호. "우리 직원이 맞나"를 보실 근거다. */
+  carviorCompany: string | null;
   name: string;
   position: string;
   department: string;
@@ -46,7 +51,8 @@ export default function SignupApprovals() {
   }, [load]);
 
   const review = async (row: SignupRequest, action: 'approve' | 'reject') => {
-    if (action === 'reject' && !(await confirmDanger(`${row.name}(${row.loginId}) 신청을 반려할까요?`, undefined, '반려'))) {
+    const who = row.loginId ?? row.carviorCompany ?? '카카오 계정';
+    if (action === 'reject' && !(await confirmDanger(`${row.name}(${who}) 신청을 반려할까요?`, undefined, '반려'))) {
       return;
     }
 
@@ -59,7 +65,9 @@ export default function SignupApprovals() {
       if (action === 'approve') {
         await alertSuccess(
           `${row.name}님 계정을 만들었습니다`,
-          `이제 '${row.loginId}'로 로그인할 수 있습니다.`,
+          row.loginId
+            ? `이제 '${row.loginId}'로 로그인할 수 있습니다.`
+            : '이제 카카오로 바로 들어오실 수 있습니다.',
         );
       }
       await load();
@@ -110,7 +118,19 @@ export default function SignupApprovals() {
                   )}
                 </p>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  <span className="font-mono">{r.loginId}</span>
+                  {/*
+                    카카오로 올라온 신청에는 아이디가 없다. 빈 자리를 두면 "정보가
+                    덜 들어왔나" 싶으시니, 대신 어디 소속으로 들어왔는지를 적는다 —
+                    대표님이 승인 여부를 가리실 때 실제로 보시는 게 그것이다.
+                  */}
+                  {r.loginId ? (
+                    <span className="font-mono">{r.loginId}</span>
+                  ) : (
+                    <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-bold text-amber-700">
+                      카카오
+                    </span>
+                  )}
+                  {r.carviorCompany && ` · ${r.carviorCompany}`}
                   {r.phone && ` · ${r.phone}`}
                   {' · '}
                   {dayjs(r.createdAt).format('M/D HH:mm')} 신청

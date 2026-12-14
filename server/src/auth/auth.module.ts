@@ -10,6 +10,7 @@ import { InternalOwnerSignupController } from './internal.controller';
 import { JwtStrategy } from './jwt.strategy';
 import { RedisModule } from '../redis/redis.module';
 import { TelegramModule } from '../telegram/telegram.module';
+import { CarviorModule } from '../carvior/carvior.module';
 import { TenantProvisionerService } from '../tenants/tenant-provisioner.service';
 
 @Module({
@@ -18,6 +19,9 @@ import { TenantProvisionerService } from '../tenants/tenant-provisioner.service'
     RedisModule,
     // 상사 개설 신청이 들어오면 카비어 운영방에 알린다.
     TelegramModule,
+    // 카카오로 들어온 분이 carvior.store 에 계신 분인지 물어본다.
+    // (CarviorModule 은 AuthModule 을 모르므로 순환 참조가 생기지 않는다)
+    CarviorModule,
     JwtModule.registerAsync({
       imports: [ConfigModule],
       inject: [ConfigService],

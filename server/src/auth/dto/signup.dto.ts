@@ -56,6 +56,15 @@ export class ApproveOwnerSignupDto {
 
   /** 사이드바·서류에 찍히는 상호. 비우면 신청서의 상사 이름을 그대로 쓴다. */
   @IsOptional() @IsString() @MaxLength(80) name?: string;
+
+  /**
+   * carvior.store 에서 이 상사를 가리키는 상호.
+   *
+   * 이 값이 저쪽 회원의 companyName 과 같으면 같은 상사 사람으로 보고, 카카오로
+   * 들어오실 때 승인 없이 넣어 드리거나(딜러 승인된 분) 신청서를 채워 올린다.
+   * 비워 두면 연동이 안 될 뿐 상사는 정상으로 열린다 — 나중에 채워도 된다.
+   */
+  @IsOptional() @IsString() @MaxLength(80) carviorCompany?: string;
 }
 
 export class RejectOwnerSignupDto {

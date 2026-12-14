@@ -21,6 +21,11 @@ export interface OpenShopInput {
   name?: string;
   /** 대표님 로그인 아이디. 전 상사를 통틀어 유일해야 한다. */
   ownerLoginId: string;
+  /**
+   * carvior.store 에서 이 상사를 가리키는 상호(저쪽 회원의 companyName 과 맞춘다).
+   * 비워 두면 소셜 연동만 안 될 뿐 상사는 정상으로 열린다.
+   */
+  carviorCompany?: string;
 }
 
 /** 신청서에서 그대로 가져다 쓰는 값 — 관리자가 다시 입력할 이유가 없는 것들. */
@@ -94,7 +99,7 @@ export class TenantProvisionerService {
 
     // ① 상사 줄부터. active:false 로 만든다 — DB 가 준비되기 전에 열린 것으로 세면
     //    singleTenant() 가 먼저 꺼져서 아직 멀쩡한 1번 상사 사람들이 미리 로그아웃된다.
-    const tenant = await this.tenantRowFor(requestId, code, name);
+    const tenant = await this.tenantRowFor(requestId, code, name, input.carviorCompany);
     const dbName = tenant.dbName;
 
     // 아이디가 다른 상사에서 이미 쓰이고 있으면 여기서 멈춘다. 주소를 하나로 쓰기 때문에
@@ -150,7 +155,7 @@ export class TenantProvisionerService {
    * 않으면 상사가 두 개 생긴다. 번호를 먼저 받아야 DB 이름을 깎을 수 있어서, 줄을 만들고
    * 나서 dbName 을 채우는 두 단계로 나뉜다.
    */
-  private async tenantRowFor(requestId: string, code: string, name: string) {
+  private async tenantRowFor(requestId: string, code: string, name: string, carviorCompany?: string) {
     const req = await this.control.ownerSignupRequest.findUnique({
       where: { id: requestId },
       select: { tenantId: true },
@@ -174,7 +179,19 @@ export class TenantProvisionerService {
       }
       return this.control.tenant.update({
         where: { id: existing.id },
-        data: { code, name, dbName: existing.dbName || dbNameForTenant(existing.id) },
+        data: {
+          code,
+          name,
+          dbName: existing.dbName || dbNameForTenant(existing.id),
+          /*
+            빈 값으로 덮지 않는다.
+
+            이어 하는 길에서 소속명 칸을 비워 두고 다시 누르는 일이 있는데, 그때
+            덮어 버리면 첫 시도에 적어 둔 소속명이 조용히 사라진다 — 그러면 연동만
+            안 되고 화면에는 아무 문제가 없어서 알 길이 없다.
+          */
+          ...(carviorCompany?.trim() ? { carviorCompany: carviorCompany.trim() } : {}),
+        },
       });
     }
 
@@ -184,7 +201,14 @@ export class TenantProvisionerService {
     const created = await this.control.tenant.create({
       // modules 는 v1 고정이다 — 정산·주차장처럼 상사마다 양식이 다른 것은 빼고 준다
       // (tenant.const.ts 의 V1_MODULES 주석 참고). 열고 나서 켜 주는 건 언제든 된다.
-      data: { code, name, modules: V1_MODULES_CSV, dbName: '', active: false },
+      data: {
+        code,
+        name,
+        modules: V1_MODULES_CSV,
+        dbName: '',
+        active: false,
+        carviorCompany: carviorCompany?.trim() || null,
+      },
     });
     const withDb = await this.control.tenant.update({
       where: { id: created.id },

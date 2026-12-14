@@ -31,9 +31,21 @@ interface LoginResponse {
   user: AuthUser & { linked: true };
 }
 
-interface PendingResponse {
+export interface PendingResponse {
   linked: false;
   pendingToken: string;
+}
+
+/**
+ * carvior 소속을 보고 가입 신청까지 대신 올려 둔 경우.
+ *
+ * 연결할 직원이 아직 없으니 연결 단계를 태우지 않는다 — 화면은 "대표님 승인을
+ * 기다려 주세요"만 보여주면 된다.
+ */
+export interface AppliedResponse {
+  linked: false;
+  applied: true;
+  shopName: string;
 }
 
 /** 관리자 계정 로그인 (아이디 + 비밀번호) */
@@ -58,8 +70,8 @@ export async function loginWithPassword(loginId: string, password: string): Prom
 export async function loginWithSocial(
   provider: 'KAKAO' | 'NAVER',
   profile: { providerId: string; name?: string },
-): Promise<AuthUser | { linked: false; pendingToken: string }> {
-  const res = await api<LoginResponse | PendingResponse>('/auth/social', {
+): Promise<AuthUser | PendingResponse | AppliedResponse> {
+  const res = await api<LoginResponse | PendingResponse | AppliedResponse>('/auth/social', {
     method: 'POST',
     body: { provider, providerId: profile.providerId, name: profile.name },
     skipAuthRedirect: true,

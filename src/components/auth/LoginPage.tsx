@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from 'react';
 import { Building2, ClipboardList, Loader2, User } from 'lucide-react';
 import { useAuth } from '../../authStore';
-import { loginWithPassword } from '../../lib/auth';
+import { loginWithPassword, loginWithSocial } from '../../lib/auth';
+import { kakaoEnabled, loginWithKakaoProfile } from '../../lib/kakao';
 import { ApiError } from '../../lib/api';
 import { alertInfo } from '../../lib/alert';
 import OwnerSignupForm from './OwnerSignupForm';
@@ -54,6 +55,8 @@ export default function LoginPage() {
   const [remember, setRemember] = useState(() => readSavedId() !== '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** 로그인은 안 됐지만 잘못된 것도 아닌 경우 — "신청이 올라갔습니다" 같은 안내. */
+  const [notice, setNotice] = useState<string | null>(null);
 
   const canSubmit = loginId.trim() !== '' && password !== '' && !busy;
 
@@ -77,6 +80,47 @@ export default function LoginPage() {
       login(user);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : '로그인에 실패했습니다.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /**
+   * 카카오로 들어오기.
+   *
+   * 서버가 세 가지 중 하나로 답한다 —
+   *  · 직원이면 그대로 로그인
+   *  · carvior 소속이 맞는데 아직 직원이 아니면 신청까지 올려 두고 알려준다
+   *  · 둘 다 아니면 연결할 직원을 고르는 단계(지금은 화면이 없어 안내만 한다)
+   */
+  const handleKakao = async () => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const profile = await loginWithKakaoProfile();
+      const res = await loginWithSocial('KAKAO', profile);
+
+      if ('applied' in res) {
+        setNotice(
+          res.shopName + ' 가입 신청이 올라갔습니다. 대표님이 승인하시면 바로 들어오실 수 있습니다.',
+        );
+        return;
+      }
+      // pendingToken 으로 가른다 — AuthUser 에도 linked 칸이 있어서 그걸로는 안 갈린다.
+      if ('pendingToken' in res) {
+        /*
+          직원 연결 단계다. 아직 그 화면이 없다 — 지금은 카비어에 소속이 등록된 분이
+          아니면 여기로 떨어지므로, 무엇을 하셔야 하는지만 또렷하게 알려 드린다.
+        */
+        setNotice(
+          '카비어에 등록된 소속을 찾지 못했습니다. 아래 "직원으로 가입 신청"으로 신청해 주세요.',
+        );
+        return;
+      }
+      login(res);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : err instanceof Error ? err.message : '카카오 로그인에 실패했습니다.');
     } finally {
       setBusy(false);
     }
@@ -164,6 +208,13 @@ export default function LoginPage() {
                   <p className="mt-4 rounded-xl bg-red-50 px-3.5 py-2.5 text-[13px] font-medium text-red-600">{error}</p>
                 )}
 
+                {/* 잘못된 게 아니라 "이렇게 하시면 됩니다" 쪽 — 빨강으로 쓰면 겁먹으신다 */}
+                {notice && (
+                  <p className="mt-4 rounded-xl bg-violet-50 px-3.5 py-2.5 text-[13px] font-medium leading-relaxed text-violet-700">
+                    {notice}
+                  </p>
+                )}
+
                 <button
                   type="submit"
                   disabled={!canSubmit}
@@ -180,7 +231,7 @@ export default function LoginPage() {
                 </div>
 
                 <div className="mt-4">
-                  <SocialRow />
+                  <SocialRow onKakao={handleKakao} busy={busy} />
                 </div>
               </form>
             </div>
@@ -288,24 +339,35 @@ const SOCIALS = [
 /**
  * SNS 로그인 줄.
  *
- * 전부 아직 못 쓴다 — 카카오·네이버는 서버에서 받는 부분만 있고 SDK가 안 붙었다.
- * 눌리는 척하지 않게 disabled 로 두고, 왜 못 쓰는지 title 로 알려준다.
+ * 카카오만 쓸 수 있다. 그것도 자바스크립트 키가 들어와 있을 때만 — 키가 없는 동안
+ * 눌리게 두면 카카오 쪽에서 오류가 나는데, 그걸 본 대표님은 "카비어가 고장났다"로
+ * 받아들이신다. 키가 들어오면 그날 바로 켜진다(VITE_KAKAO_JS_KEY).
+ *
+ * 네이버·구글·애플은 서버에도 받는 자리가 없다. 눌리는 척하지 않게 그대로 둔다.
  */
-function SocialRow() {
+function SocialRow({ onKakao, busy }: { onKakao: () => void; busy: boolean }) {
   return (
     <div className="flex justify-center gap-3">
-      {SOCIALS.map(({ key, label, Mark, className }) => (
-        <button
-          key={key}
-          type="button"
-          disabled
-          title={label + ' 로그인 — 준비 중입니다'}
-          aria-label={label + ' 로그인 (준비 중)'}
-          className={'flex size-11 items-center justify-center rounded-full opacity-40 ' + className}
-        >
-          <Mark className="size-5" />
-        </button>
-      ))}
+      {SOCIALS.map(({ key, label, Mark, className }) => {
+        const live = key === 'kakao' && kakaoEnabled;
+        return (
+          <button
+            key={key}
+            type="button"
+            disabled={!live || busy}
+            onClick={live ? onKakao : undefined}
+            title={live ? label + ' 로 로그인' : label + ' 로그인 — 준비 중입니다'}
+            aria-label={live ? label + ' 로그인' : label + ' 로그인 (준비 중)'}
+            className={
+              'flex size-11 items-center justify-center rounded-full transition ' +
+              (live ? 'hover:brightness-95 disabled:opacity-50 ' : 'opacity-40 ') +
+              className
+            }
+          >
+            <Mark className="size-5" />
+          </button>
+        );
+      })}
     </div>
   );
 }

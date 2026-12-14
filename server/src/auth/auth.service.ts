@@ -19,6 +19,7 @@ import { TenantClientRegistry } from '../tenants/tenant-client.registry';
 import { PLATFORM_TENANT_ID, currentTenantId, requireTenantId, runForTenant } from '../tenants/tenant-context';
 import { TenantProvisionerService } from '../tenants/tenant-provisioner.service';
 import { TelegramService } from '../telegram/telegram.module';
+import { CarviorService } from '../carvior/carvior.module';
 import type { ChangePasswordDto, LoginDto, SocialLoginDto } from './dto/login.dto';
 import type {
   ApproveOwnerSignupDto,
@@ -28,6 +29,24 @@ import type {
   SignupDto,
 } from './dto/signup.dto';
 import { parseModules } from '../tenants/tenant.const';
+
+/** 아직 직원과 연결 안 된 소셜 계정 — 연결 단계를 태운다. */
+export interface SocialLoginPending {
+  linked: false;
+  pendingToken: string;
+}
+
+/**
+ * carvior 소속을 보고 가입 신청까지 대신 올려 둔 경우.
+ *
+ * 연결 단계를 태우지 않는다 — 연결할 직원 자체가 아직 없다. 화면은 "대표님 승인을
+ * 기다려 주세요"만 보여주면 된다.
+ */
+export interface SocialLoginApplied {
+  linked: false;
+  applied: true;
+  shopName: string;
+}
 
 export interface LoginResult {
   accessToken: string;
@@ -69,6 +88,8 @@ export class AuthService {
     private readonly provisioner: TenantProvisionerService,
     /** 상사 개설 신청이 들어온 걸 카비어 운영방에 알린다. */
     private readonly telegram: TelegramService,
+    /** carvior.store 에 이미 계신 분인지 물어본다 — 소셜 로그인 연동에 쓴다. */
+    private readonly carvior: CarviorService,
   ) {}
 
   /**
@@ -394,7 +415,12 @@ export class AuthService {
 
     const opened = await this.provisioner.open(
       id,
-      { code: dto.code, name: dto.name, ownerLoginId: dto.ownerLoginId },
+      {
+        code: dto.code,
+        name: dto.name,
+        ownerLoginId: dto.ownerLoginId,
+        carviorCompany: dto.carviorCompany,
+      },
       { shopName: req.shopName, ownerName: req.ownerName },
     );
 
@@ -463,6 +489,10 @@ export class AuthService {
         position: true,
         department: true,
         phone: true,
+        /** 카카오로 들어오신 분은 loginId 가 없다. 화면이 이걸로 가린다. */
+        provider: true,
+        /** carvior 에서 적어 오신 상호 — "우리 직원이 맞나"를 보실 근거다. */
+        carviorCompany: true,
         status: true,
         reviewedAt: true,
         reviewNote: true,
@@ -507,9 +537,29 @@ export class AuthService {
       });
     }
 
-    // 대기하는 사이에 같은 아이디로 계정이 생겼을 수 있다.
-    const taken = await this.prisma.employee.findUnique({ where: { loginId: req.loginId }, select: { id: true } });
-    if (taken) throw new BadRequestException('이미 사용 중인 아이디입니다. 신청을 반려해 주세요.');
+    /*
+      대기하는 사이에 같은 사람이 이미 들어와 있을 수 있다.
+
+      아이디로 온 신청과 카카오로 온 신청은 겹치는 기준이 다르다 — 아이디 신청에는
+      loginId 가, 소셜 신청에는 provider+providerId 가 있고 서로 비어 있다.
+      한쪽만 보면 다른 쪽이 유일키 충돌로 터진다(승인 누르다 오류를 본다).
+    */
+    if (req.loginId) {
+      const taken = await this.prisma.employee.findUnique({
+        where: { loginId: req.loginId },
+        select: { id: true },
+      });
+      if (taken) throw new BadRequestException('이미 사용 중인 아이디입니다. 신청을 반려해 주세요.');
+    } else if (req.provider && req.providerId) {
+      const taken = await this.prisma.employee.findUnique({
+        where: { provider_providerId: { provider: req.provider, providerId: req.providerId } },
+        select: { id: true },
+      });
+      if (taken) throw new BadRequestException('이미 직원으로 등록된 계정입니다. 신청을 반려해 주세요.');
+    } else {
+      // 로그인할 방법이 하나도 없는 신청 — 승인해 봐야 못 들어온다.
+      throw new BadRequestException('로그인 수단이 없는 신청입니다. 반려하고 다시 신청받아 주세요.');
+    }
 
     // 승인한 관리자가 속한 상사 = 이 직원이 들어갈 상사.
     const tenantId = requireTenantId();
@@ -522,9 +572,24 @@ export class AuthService {
           department: req.department || null,
           role: Role.EMPLOYEE,
           active: true,
-          provider: AuthProvider.LOCAL,
-          loginId: req.loginId,
-          passwordHash: req.passwordHash,
+          /*
+            로그인 수단은 신청서에 적힌 것을 그대로 옮긴다.
+
+            아이디로 신청하셨으면 LOCAL + 아이디·비밀번호, 카카오로 들어오셨으면
+            그 계정을 그대로 단다. 전에는 LOCAL 로 못박아 둬서, 소셜 신청을 승인하면
+            provider 가 LOCAL 인데 비밀번호가 없는 — 아무 방법으로도 못 들어오는
+            계정이 만들어졌을 것이다.
+          */
+          ...(req.loginId
+            ? {
+                provider: AuthProvider.LOCAL,
+                loginId: req.loginId,
+                passwordHash: req.passwordHash,
+              }
+            : {
+                provider: req.provider,
+                providerId: req.providerId,
+              }),
           /*
             상사를 박아 둔다.
 
@@ -535,7 +600,7 @@ export class AuthService {
           tenantId,
           ...(req.phone ? { phones: { create: [{ number: req.phone, sortOrder: 0 }] } } : {}),
         },
-        select: { id: true, loginId: true },
+        select: { id: true, loginId: true, provider: true, providerId: true },
       });
 
       await tx.signupRequest.update({
@@ -555,6 +620,9 @@ export class AuthService {
     */
     if (created.loginId) {
       await this.indexLogin(`local:${created.loginId}`, tenantId, created.id);
+    } else if (created.provider && created.providerId) {
+      // 소셜은 `KAKAO:<계정번호>` 꼴이다(LoginDirectory 주석 참고).
+      await this.indexLogin(`${created.provider}:${created.providerId}`, tenantId, created.id);
     }
 
     // 명단이 캐시돼 있어 안 비우면 방금 승인한 사람이 화면에 안 뜬다.
@@ -628,34 +696,202 @@ export class AuthService {
    * 이미 사내 직원과 연결된 소셜 계정이면 바로 토큰을 주고,
    * 처음 들어온 계정이면 linked:false 로 돌려보내 직원 연결 단계를 태운다.
    */
-  async socialLogin(dto: SocialLoginDto): Promise<LoginResult | { linked: false; pendingToken: string }> {
+  async socialLogin(dto: SocialLoginDto): Promise<LoginResult | SocialLoginPending | SocialLoginApplied> {
     const provider = dto.provider as AuthProvider;
     const authKey = `${provider}:${dto.providerId}`;
-    const tenantId = await this.tenantForAuthKey(authKey);
 
-    return runForTenant(tenantId, async () => {
+    /*
+      세 갈래다. 순서가 중요하다.
+
+       1) 색인에 있는 계정 — 전에 들어온 적이 있다. 그 상사에서 찾아 들여보낸다.
+       2) 모르는 계정 — carvior.store 에 물어본다. 소속이 등록된 상사와 맞으면,
+          딜러 승인까지 난 분은 바로 넣어 드리고 아니면 신청서를 채워 올린다.
+       3) carvior 로도 모르겠으면 — 상사가 하나뿐일 때만 직원 연결 단계로 보낸다.
+
+      2)를 1)보다 뒤에 두는 이유: 이미 들어오던 분을 carvior 쪽 사정으로 다시
+      판단하면 안 된다. 저쪽에서 딜러 승인이 취소되는 날 멀쩡히 쓰던 분이 막힌다.
+    */
+    const known = await this.control.loginDirectory.findUnique({
+      where: { authKey },
+      select: { tenantId: true },
+    });
+    if (known) {
+      return runForTenant(known.tenantId, async () => {
+        const employee = await this.prisma.employee.findUnique({
+          where: { provider_providerId: { provider, providerId: dto.providerId } },
+        });
+        if (employee) return this.issueSocial(authKey, employee);
+        // 색인은 있는데 직원이 없다 — 지워진 계정이다. 다시 연결하게 둔다.
+        return this.pendingLink(provider, dto, known.tenantId);
+      });
+    }
+
+    const joined = await this.joinFromCarvior(provider, dto, authKey);
+    if (joined) return joined;
+
+    /*
+      여기까지 왔으면 우리도 carvior 도 모르는 계정이다.
+
+      상사가 하나뿐인 동안에는 그 상사로 친다 — 색인이 빠진 채로 넘어온 분들이
+      여기로 떨어지기 때문에, 직원이 있으면 찾아서 색인을 메꾼다(스스로 아문다).
+      상사가 둘 이상이면 어느 상사 사람인지 알 길이 없으니 거절한다.
+    */
+    const sole = await this.registry.soleTenantId();
+    if (sole == null) {
+      throw new UnauthorizedException(
+        '카비어에 등록된 소속이 없어 어느 상사인지 알 수 없습니다. 가입 화면에서 상사를 골라 신청해 주세요.',
+      );
+    }
+    return runForTenant(sole, async () => {
       const employee = await this.prisma.employee.findUnique({
         where: { provider_providerId: { provider, providerId: dto.providerId } },
       });
-
-      if (employee) {
-        if (!employee.active) throw new UnauthorizedException('사용할 수 없는 계정입니다.');
-        await this.indexLogin(authKey, employee.tenantId, employee.id);
-        return this.issue(employee);
-      }
-
-      // 아직 직원과 연결 안 된 소셜 계정 — 연결 단계에서만 쓸 수 있는 단기 토큰을 준다.
-      //
-      // tid 를 같이 담는다. 연결 단계(linkEmployee)도 어느 상사 DB 에서 직원을 찾을지
-      // 알아야 하는데, 그때는 아이디도 색인도 없어서 이 토큰 말고는 단서가 없다.
-      const pendingToken = this.jwt.sign(
-        { provider, providerId: dto.providerId, name: dto.name, pending: true, tid: tenantId },
-        { expiresIn: '10m' },
-      );
-      return { linked: false, pendingToken };
+      if (employee) return this.issueSocial(authKey, employee);
+      return this.pendingLink(provider, dto, sole);
     });
   }
 
+  /** 소셜로 들어온 직원을 들여보내고 색인을 맞춰 둔다. */
+  private async issueSocial(authKey: string, employee: Employee): Promise<LoginResult> {
+    if (!employee.active) throw new UnauthorizedException('사용할 수 없는 계정입니다.');
+    await this.indexLogin(authKey, employee.tenantId, employee.id);
+    return this.issue(employee);
+  }
+
+  /**
+   * 직원 연결 단계에서만 쓸 수 있는 단기 토큰.
+   *
+   * tid 를 같이 담는다. 연결 단계(linkEmployee)도 어느 상사 DB 에서 직원을 찾을지
+   * 알아야 하는데, 그때는 아이디도 색인도 없어서 이 토큰 말고는 단서가 없다.
+   */
+  private pendingLink(provider: AuthProvider, dto: SocialLoginDto, tenantId: number): SocialLoginPending {
+    const pendingToken = this.jwt.sign(
+      { provider, providerId: dto.providerId, name: dto.name, pending: true, tid: tenantId },
+      { expiresIn: '10m' },
+    );
+    return { linked: false, pendingToken };
+  }
+
+  /**
+   * carvior.store 소속을 보고 상사에 넣어 드린다.
+   *
+   * 두 갈래로 갈린다.
+   *
+   *  (가) 딜러 승인까지 난 분 → 승인 없이 바로 직원으로 만들고 들여보낸다.
+   *       저쪽에서 사업자등록증까지 보고 승인한 분이라, 여기서 또 확인할 게 없다.
+   *
+   *  (다) 그 외 — 경리·세차·탁송처럼 애초에 딜러가 아닌 분들이 여기로 온다.
+   *       이름·연락처·소속이 채워진 가입 신청만 올려 두고, 대표님이 한 번 누르면 끝난다.
+   *       (가)만 두면 이분들은 자동가입이 한 명도 안 되면서 "왜 나만 안 되냐"가 된다.
+   *
+   * 소속은 **상호 글자**로 맞춘다(Tenant.carviorCompany ↔ carvior 의 companyName).
+   * 그 글자는 카비어 운영자만 적는다 — 대표님이 직접 적게 두면 남의 상호를 적어 넣고
+   * 그 상사 사람을 받아 버릴 수 있다.
+   *
+   * 못 찾으면 null 을 준다. 부르는 쪽이 기존 길(직원 연결 단계)로 이어간다.
+   */
+  private async joinFromCarvior(
+    provider: AuthProvider,
+    dto: SocialLoginDto,
+    authKey: string,
+  ): Promise<LoginResult | SocialLoginApplied | null> {
+    // carvior 쪽 provider 는 소문자다(kakao/naver). 안 맞추면 전부 "모르는 사람"이 된다.
+    const found = await this.carvior.lookupUser(provider.toLowerCase(), dto.providerId);
+    if (!found?.found) return null;
+
+    const company = (found.companyName ?? '').trim();
+    if (!company) return null;
+
+    const shop = await this.control.tenant.findFirst({
+      where: { active: true, carviorCompany: company },
+      select: { id: true, name: true },
+    });
+    if (!shop) return null;
+
+    const name = (found.name ?? dto.name ?? '').trim().slice(0, 30);
+    const phone = (found.phone ?? '').replace(/[^0-9]/g, '').slice(0, 20);
+
+    return runForTenant(shop.id, async () => {
+      /*
+        먼저 직원이 이미 있는지 본다.
+
+        색인만 빠진 채 넘어온 분이 여기로 들어올 수 있다. 그걸 안 보고 만들면
+        같은 사람이 두 줄이 되는데, provider+providerId 가 유일키라 그 순간
+        터진다 — 로그인하려다 오류를 보게 된다.
+      */
+      const existing = await this.prisma.employee.findUnique({
+        where: { provider_providerId: { provider, providerId: dto.providerId } },
+      });
+      if (existing) return this.issueSocial(authKey, existing);
+
+      // (가) 딜러 승인까지 난 분 — 바로 넣어 드린다.
+      if (found.dealerStatus === 'approved') {
+        const employee = await this.prisma.employee.create({
+          data: {
+            name: name || '이름 미상',
+            position: '사원',
+            role: Role.EMPLOYEE,
+            active: true,
+            provider,
+            providerId: dto.providerId,
+            /*
+              상사를 박아 둔다. 로그인 토큰의 tid 를 이 칸에서 읽는다(issue()) —
+              기본값 1 로 두면 2번 상사 직원의 토큰에 1 이 실려 나가서 애니원 자료를 본다.
+            */
+            tenantId: shop.id,
+            ...(phone ? { phones: { create: [{ number: phone, sortOrder: 0 }] } } : {}),
+          },
+        });
+        await this.indexLogin(authKey, shop.id, employee.id);
+        // 명단이 캐시돼 있어 안 비우면 방금 들어온 분이 화면에 안 뜬다.
+        await this.redis.del(employeeListCacheKey());
+        this.logger.log(`carvior 소속으로 자동 가입: ${name}(${company}) → ${shop.name}`);
+        return this.issue(employee);
+      }
+
+      // (다) 신청서를 채워 올려 둔다.
+      const already = await this.prisma.signupRequest.findUnique({
+        where: { provider_providerId: { provider, providerId: dto.providerId } },
+        select: { id: true, status: true },
+      });
+
+      if (!already) {
+        await this.prisma.signupRequest.create({
+          data: { provider, providerId: dto.providerId, name: name || '이름 미상', phone, carviorCompany: company },
+        });
+      } else if (already.status === SignupStatus.REJECTED) {
+        /*
+          반려된 분이 다시 들어오셨다 — 다시 대기로 올린다.
+
+          아이디로 신청하는 길도 반려된 아이디로 다시 신청할 수 있게 해 뒀다.
+          재입사도 있고 대표님이 잘못 누르시는 일도 있어서, 영영 막는 쪽이 더 나쁘다.
+        */
+        await this.prisma.signupRequest.update({
+          where: { id: already.id },
+          data: {
+            name: name || '이름 미상',
+            phone,
+            carviorCompany: company,
+            status: SignupStatus.PENDING,
+            reviewedAt: null,
+            reviewNote: null,
+          },
+        });
+      } else {
+        /*
+          이미 대기 중이거나(두 번 누르심) 승인됐는데 직원이 없다(지워짐).
+          이름·연락처만 최신으로 맞춰 두고 상태는 건드리지 않는다 — 승인된 줄을
+          조용히 대기로 되돌리면 대표님이 눌렀던 일이 사라진다.
+        */
+        await this.prisma.signupRequest.update({
+          where: { id: already.id },
+          data: { name: name || '이름 미상', phone, carviorCompany: company },
+        });
+      }
+
+      return { linked: false, applied: true, shopName: shop.name };
+    });
+  }
   /** 소셜 계정을 사내 직원과 연결 */
   async linkEmployee(pendingToken: string, employeeId: string): Promise<LoginResult> {
     let payload: { provider: AuthProvider; providerId: string; pending?: boolean; tid?: number };

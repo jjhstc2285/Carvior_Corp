@@ -45,6 +45,16 @@ model Tenant {
   /// 꼴이 아니다. 규칙으로 만들면 1번만 예외가 되고, 예외는 어딘가에서 꼭 빠진다.
   dbName String @default("") @db.VarChar(64)
 
+  /// carvior.store 에서 이 상사를 가리키는 상호(User.companyName 과 맞춘다).
+  ///
+  /// 딜러 신청을 하실 때 적으신 상호가 이 값과 같으면 같은 상사 사람으로 본다.
+  /// code 로 맞추지 않는 이유: code 는 우리가 정하는 영문 글자고, 저쪽 상호는
+  /// 대표님이 한글로 직접 치신 글자다 — 서로 같을 리가 없다.
+  ///
+  /// ⚠ 카비어 운영자만 적는다. 대표님이 직접 적게 두면 남의 상호를 적어 넣고
+  ///   그 상사 사람을 받아 버릴 수 있다 — 상사를 열 때 같이 정한다.
+  carviorCompany String? @db.VarChar(80)
+
   active    Boolean  @default(true)
   createdAt DateTime @default(now())
 
@@ -1898,8 +1908,18 @@ model OwnerSignupRequest {
 
 model SignupRequest {
   id           String @id @default(cuid())
-  loginId      String @unique
-  passwordHash String
+  /// 아이디·비밀번호로 신청한 경우에만 있다. 카카오로 들어오신 분은 둘 다 비어 있고
+  /// provider+providerId 가 대신 찬다 — carvior 계정이 있는 분께 아이디를 또 만들게
+  /// 하는 건 이유 없이 묻는 일이다.
+  loginId      String? @unique
+  passwordHash String?
+
+  /// 소셜로 신청한 경우. 승인될 때 Employee 의 같은 칸으로 그대로 옮겨 간다.
+  provider   AuthProvider?
+  providerId String?
+
+  /// carvior 에서 적어 오신 상호 — 대표님이 "우리 직원이 맞나"를 보실 근거다.
+  carviorCompany String? @db.VarChar(80)
   name         String @db.VarChar(30)
   position     String @default("") @db.VarChar(30)
   department   String @default("") @db.VarChar(30) // 소속 팀 — 작업일지를 팀끼리 나눠 본다
@@ -1913,6 +1933,7 @@ model SignupRequest {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  @@unique([provider, providerId])
   @@index([status])
 }
 
