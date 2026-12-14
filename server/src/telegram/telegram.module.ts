@@ -94,6 +94,16 @@ export class TelegramService implements OnModuleInit {
     return this.config.get<string>('TELEGRAM_PURCHASE_CHAT_ID', '');
   }
 
+  /**
+   * 카비어 운영방 — 상사 개설 신청처럼 **카비어가** 받아야 하는 것이 간다.
+   *
+   * 공지방으로 떨어뜨리지 않는다. 공지방은 상사 전 직원이 보는 방이라, 남의 상사가
+   * 개설 신청을 넣은 사실과 상호·대표자 이름이 그대로 보인다.
+   */
+  private get opsChatId() {
+    return this.config.get<string>('TELEGRAM_OPS_CHAT_ID', '');
+  }
+
   get configured() {
     return !!this.token && !!this.chatId;
   }
@@ -123,6 +133,11 @@ export class TelegramService implements OnModuleInit {
     } else {
       this.logger.warn('매입방이 없습니다(.env TELEGRAM_PURCHASE_CHAT_ID). 매입 알림은 나가지 않습니다.');
     }
+    if (this.token && this.opsChatId) {
+      this.logger.log(`카비어 운영방 연결됨 — 방 ${this.opsChatId}`);
+    } else {
+      this.logger.warn('카비어 운영방이 없습니다(.env TELEGRAM_OPS_CHAT_ID). 상사 개설 신청 알림은 나가지 않습니다.');
+    }
   }
 
   /**
@@ -138,6 +153,31 @@ export class TelegramService implements OnModuleInit {
   /** 차를 사오면 — 매입방으로만 간다. 여기도 금액이 든다 */
   notifyPurchase(text: string, vehicleNumber = ''): void {
     this.deliver(TelegramRoom.PURCHASE, this.purchaseChatId, text, vehicleNumber);
+  }
+
+  /**
+   * 카비어 운영방에 한 줄 — 상사 개설 신청이 들어왔을 때.
+   *
+   * 보낸 기록을 남기지 않는다(deliver 를 안 쓴다). 기록하는 telegramLog 는 **상사 DB** 에
+   * 있는데, 상사 개설 신청은 상사가 아직 없을 때 들어온다. 상사가 하나뿐인 동안에는
+   * 우연히 애니원 DB 에 쌓이다가, 둘째 상사를 여는 날 갈 곳이 없어진다 — 어차피 틀릴
+   * 기록이면 안 남기는 게 맞다. 이 알림은 카비어 운영 쪽 일이지 상사 일이 아니다.
+   *
+   * 기다리지 않는다. 신청하신 분은 지금 화면 앞에 계시고, 텔레그램이 느리다고 그분을
+   * 세워 둘 이유가 없다.
+   */
+  notifyOps(text: string): void {
+    const chatId = this.opsChatId;
+    if (!this.token || !chatId) {
+      this.logger.warn(
+        '카비어 운영방이 없어(.env TELEGRAM_OPS_CHAT_ID) 상사 개설 신청 알림이 나가지 않았습니다.',
+      );
+      return;
+    }
+    if (!text.trim()) return;
+    void this.send(text, chatId).catch((e: Error) =>
+      this.logger.warn(`운영방에 알리지 못했습니다: ${this.why(e as Error)}`),
+    );
   }
 
   /**

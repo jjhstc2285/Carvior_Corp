@@ -5,14 +5,19 @@ import { PassportModule } from '@nestjs/passport';
 import type { SignOptions } from 'jsonwebtoken';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
+import { InternalKeyGuard } from './internal-key.guard';
+import { InternalOwnerSignupController } from './internal.controller';
 import { JwtStrategy } from './jwt.strategy';
 import { RedisModule } from '../redis/redis.module';
+import { TelegramModule } from '../telegram/telegram.module';
 import { TenantProvisionerService } from '../tenants/tenant-provisioner.service';
 
 @Module({
   imports: [
     PassportModule,
     RedisModule,
+    // 상사 개설 신청이 들어오면 카비어 운영방에 알린다.
+    TelegramModule,
     JwtModule.registerAsync({
       imports: [ConfigModule],
       inject: [ConfigService],
@@ -23,8 +28,8 @@ import { TenantProvisionerService } from '../tenants/tenant-provisioner.service'
       }),
     }),
   ],
-  controllers: [AuthController],
-  providers: [AuthService, JwtStrategy, TenantProvisionerService],
+  controllers: [AuthController, InternalOwnerSignupController],
+  providers: [AuthService, JwtStrategy, TenantProvisionerService, InternalKeyGuard],
   // JwtModule 도 내보낸다 — 상사 미들웨어(TenantsModule)가 같은 비밀키로 토큰을 읽어야 한다.
   // 거기서 따로 설정하면 비밀키가 두 군데로 갈려서 한쪽만 바뀌는 날이 온다.
   exports: [AuthService, JwtModule],

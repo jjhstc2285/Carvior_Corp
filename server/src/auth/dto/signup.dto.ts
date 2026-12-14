@@ -77,11 +77,26 @@ export class ReviewSignupDto {
  * ⚠ 이 폼은 multipart 로 온다(사업자등록증 파일이 같이 붙는다). 그래서 모든 값이
  *   문자열이다 — 숫자를 기대하는 검증을 붙이면 전부 떨어진다.
  */
-export class OwnerSignupDto {
-  @IsString() @IsNotEmpty({ message: '상사 이름을 입력해 주세요.' }) @MaxLength(80) shopName!: string;
-  @IsString() @IsNotEmpty({ message: '대표자 성함을 입력해 주세요.' }) @MaxLength(30) ownerName!: string;
+/*
+  상사 개설 신청서.
 
-  @IsString()
+  검사 메시지를 하나도 빠짐없이 한국어로 적어 둔다. 비워 두면 class-validator 가
+  "shopName must be shorter than or equal to 80 characters" 를 그대로 내보내는데,
+  브라우저 번역기가 그걸 "shopName은 80자 이하여야 합니다" 로 바꿔 놓는다 — 세 글자를
+  넣은 대표님이 그 글을 보게 된다(2026-12-15 실제로 그랬다). 여기는 로그인 전,
+  카비어를 처음 보는 사람이 만나는 화면이라 더 그렇다.
+*/
+export class OwnerSignupDto {
+  @IsString({ message: '상사 이름을 입력해 주세요.' })
+  @IsNotEmpty({ message: '상사 이름을 입력해 주세요.' })
+  @MaxLength(80, { message: '상사 이름은 80자까지 입력하실 수 있습니다.' })
+  shopName!: string;
+  @IsString({ message: '대표자 성함을 입력해 주세요.' })
+  @IsNotEmpty({ message: '대표자 성함을 입력해 주세요.' })
+  @MaxLength(30, { message: '대표자 성함은 30자까지 입력하실 수 있습니다.' })
+  ownerName!: string;
+
+  @IsString({ message: '연락처를 입력해 주세요.' })
   @Matches(/^[0-9-]{9,20}$/, { message: '연락처는 숫자와 - 로만 입력해 주세요.' })
   phone!: string;
 
@@ -91,7 +106,7 @@ export class OwnerSignupDto {
    * 프로그램은 무료지만 검차는 돈을 받는다. 세금계산서를 끊으려면 등록번호가 있어야 하고,
    * 개설 때 안 받으면 첫 검차가 끝난 뒤에 다시 전화해서 물어야 한다.
    */
-  @IsString()
+  @IsString({ message: '사업자등록번호를 입력해 주세요.' })
   @Matches(/^[0-9]{3}-?[0-9]{2}-?[0-9]{5}$/, {
     message: '사업자등록번호를 000-00-00000 형식으로 입력해 주세요.',
   })
@@ -99,9 +114,9 @@ export class OwnerSignupDto {
 
   /** 세금계산서 받을 이메일 — 필수다. 여기로 검차 청구서가 간다. */
   @IsEmail({}, { message: '세금계산서 받을 이메일을 정확히 입력해 주세요.' })
-  @MaxLength(120)
+  @MaxLength(120, { message: '이메일 주소가 너무 깁니다.' })
   taxEmail!: string;
-  @IsOptional() @IsString() @MaxLength(40) region?: string;
-  @IsOptional() @IsString() @MaxLength(20) headcount?: string;
-  @IsOptional() @IsString() @MaxLength(500) memo?: string;
+  @IsOptional() @IsString() @MaxLength(40, { message: '지역은 40자까지 입력하실 수 있습니다.' }) region?: string;
+  @IsOptional() @IsString() @MaxLength(20, { message: '인원은 20자까지 입력하실 수 있습니다.' }) headcount?: string;
+  @IsOptional() @IsString() @MaxLength(500, { message: '남기실 말씀은 500자까지 입력하실 수 있습니다.' }) memo?: string;
 }

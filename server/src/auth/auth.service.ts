@@ -18,6 +18,7 @@ import { StorageService } from '../storage/storage.service';
 import { TenantClientRegistry } from '../tenants/tenant-client.registry';
 import { PLATFORM_TENANT_ID, currentTenantId, requireTenantId, runForTenant } from '../tenants/tenant-context';
 import { TenantProvisionerService } from '../tenants/tenant-provisioner.service';
+import { TelegramService } from '../telegram/telegram.module';
 import type { ChangePasswordDto, LoginDto, SocialLoginDto } from './dto/login.dto';
 import type {
   ApproveOwnerSignupDto,
@@ -66,6 +67,8 @@ export class AuthService {
     private readonly registry: TenantClientRegistry,
     /** 상사를 실제로 여는 쪽 — DB 만들기·마이그레이션·대표 계정이 저기 들어 있다. */
     private readonly provisioner: TenantProvisionerService,
+    /** 상사 개설 신청이 들어온 걸 카비어 운영방에 알린다. */
+    private readonly telegram: TelegramService,
   ) {}
 
   /**
@@ -281,6 +284,31 @@ export class AuthService {
         memo: dto.memo?.trim() ?? '',
       },
     });
+
+    /*
+      운영방에 알린다.
+
+      이게 없으면 신청이 들어온 걸 아무도 모른다. 신청하신 분께는 "곧 연락드리겠습니다"
+      라고 해 놓고, 실제로는 누군가 카비어 어드민을 열어 볼 때까지 그냥 쌓여 있었다.
+      상사 하나 여는 데 며칠이 걸리면 그 상사는 안 온다.
+
+      사업자등록번호는 안 적는다 — 전화를 걸 때 필요한 건 상호와 번호지 등록번호가 아니고,
+      방에 남는 글은 지워도 사람 기억에는 남는다.
+    */
+    this.telegram.notifyOps(
+      [
+        '🏠 <b>상사 개설 신청</b>',
+        `상호: ${dto.shopName.trim()}`,
+        `대표: ${dto.ownerName.trim()}`,
+        `연락처: ${phone}`,
+        dto.region?.trim() ? `지역: ${dto.region.trim()}` : '',
+        dto.headcount?.trim() ? `인원: ${dto.headcount.trim()}` : '',
+        '',
+        '카비어 어드민 > 상사 개설 신청에서 사업자등록증을 확인하고 열어 주세요.',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+    );
 
     return { ok: true };
   }
