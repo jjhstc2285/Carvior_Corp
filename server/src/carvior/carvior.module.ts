@@ -13,6 +13,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Role } from '@prisma/client';
+import { Public } from '../auth/public.decorator';
 import { Roles } from '../auth/roles.decorator';
 import { CurrentUser, type AuthUser } from '../auth/current-user.decorator';
 
@@ -231,6 +232,11 @@ export class CarviorService {
   private readonly logger = new Logger(CarviorService.name);
 
   private readonly baseUrl: string;
+
+  /** 공개 안내용 — 열쇠 없이 부르는 carvior 공개 API 주소. */
+  get baseUrlForPromo(): string {
+    return this.baseUrl;
+  }
   private readonly partner: string;
   private readonly clientId: string;
   private readonly clientSecret: string;
@@ -532,11 +538,45 @@ export class CarviorService {
   }
 }
 
+/*
+  조합임원 검차 선착순 — 남은 자리.
+
+  carvior 쪽 공개 API 라 열쇠가 필요 없다. 못 받으면 null 을 준다 — 화면은 숫자 없이
+  안내만 보여주고 넘어간다. 여기서 실패를 던지면 비즈 홈이 같이 죽는다.
+*/
+async function fetchUnionFree(baseUrl: string): Promise<{ used: number; limit: number; remaining: number } | null> {
+  try {
+    const res = await fetch(`${baseUrl}/api/v1/external/request/union-free-count`, {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return null;
+    const d = (await res.json()) as { used?: number; limit?: number; remaining?: number };
+    return {
+      used: Number(d?.used) || 0,
+      limit: Number(d?.limit) || 0,
+      remaining: Number(d?.remaining) || 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
 @Controller('carvior')
 export class CarviorController {
   constructor(private readonly carvior: CarviorService) {}
 
-  /** 연동이 켜져 있는지 — 프론트가 탭을 보여줄지 판단한다. */
+/**
+   * 조합임원 검차 선착순 남은 자리 — 홈 안내 팝업이 읽는다.
+   *
+   * 브라우저가 carvior 를 직접 부르면 도메인이 달라 CORS 가 걸린다. 여기로 돌린다.
+   */
+  @Public()
+  @Get('union-free')
+  unionFree() {
+    return fetchUnionFree(this.carvior.baseUrlForPromo);
+  }
+
+    /** 연동이 켜져 있는지 — 프론트가 탭을 보여줄지 판단한다. */
   @Get('status')
   status() {
     return { enabled: this.carvior.enabled };

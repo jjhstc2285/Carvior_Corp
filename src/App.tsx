@@ -62,6 +62,7 @@ import ApprovalModule from './components/approval/ApprovalModule';
 import AdModule from './components/ad/AdModule';
 import { useChatUnread } from './components/chat/useChat';
 import RealtimeToasts from './components/RealtimeToasts';
+import InspectionPromo from './components/InspectionPromo';
 import LoginPage from './components/auth/LoginPage';
 import VendorModule from './components/vendor/VendorModule';
 import PropertyModule from './components/property/PropertyModule';
@@ -281,6 +282,14 @@ function AuthedApp({ role }: { role: Role }) {
 
       {/* 어느 화면에 있어도 실시간 알림·메시지를 놓치지 않게 앱 전체에 하나만 띄운다 */}
       <RealtimeToasts onOpenChat={() => setModule('chat')} />
+
+      {/*
+        조합임원 검차 선착순 안내.
+
+        화면을 덮지 않고 오른쪽 아래에 얹는다 — 안 닫아도 일하실 수 있어야 한다.
+        "오늘 하루 보지 않기"를 누르면 하루 동안 안 뜬다.
+      */}
+      <InspectionPromo />
     </div>
   );
 }
