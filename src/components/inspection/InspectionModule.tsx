@@ -31,6 +31,14 @@ import {
  * 보는 건 전 직원 — 리포트는 다 같이 봐야 쓸모가 있다.
  */
 
+/** 지금 어느 발주사 코드로 카비어를 보고 있는지 — 서버가 알려 준다. */
+interface Who {
+  enabled: boolean;
+  partner: string | null;
+  shopName: string | null;
+  source: 'tenant' | 'env' | 'none';
+}
+
 type FilterKey = 'all' | 'today' | 'waiting' | 'open' | 'done' | 'cancelled';
 
 const FILTERS: { key: FilterKey; label: string }[] = [
@@ -62,6 +70,17 @@ export default function InspectionModule({ role }: { role: 'EMPLOYEE' | 'ADMIN' 
   const [picked, setPicked] = useState<Inspection | null>(null);
   const [seen, setSeen] = useState<Set<number>>(() => readSeen());
   const [asMap, setAsMap] = useState(false);
+  /*
+    어느 발주사 코드로 보고 있는가.
+
+    상사 줄에 카비어 열쇠가 없으면 .env 열쇠로 떨어지는데, 그때 보이는 것은 **.env
+    주인(애니원)의 검차 목록**이다. 화면에 아무 표시가 없으면 자기 상사 자료인 줄 알고
+    본다 — 그래서 늘 적어 둔다.
+  */
+  const [who, setWho] = useState<Who | null>(null);
+  useEffect(() => {
+    api<Who>('/carvior/status').then(setWho, () => setWho(null));
+  }, []);
 
   const today = todayKey();
 
@@ -128,6 +147,22 @@ export default function InspectionModule({ role }: { role: 'EMPLOYEE' | 'ADMIN' 
         <div>
           <h2 className="text-lg font-bold tracking-tight text-slate-900">검차 관리</h2>
           <p className="text-xs text-slate-500">카비어 평가사가 찾아가서 차 상태를 봐 드립니다.</p>
+          {who && (
+            <p className="mt-1 text-[11px] text-slate-400">
+              {who.partner ? (
+                <>
+                  발주사 코드 <b className="font-mono text-slate-500">{who.partner}</b> 로 조회 중
+                  {who.source === 'env' && (
+                    <span className="ml-1 font-semibold text-amber-600">
+                      · 이 상사 전용 열쇠가 아직 없어 공용 열쇠로 보고 있습니다
+                    </span>
+                  )}
+                </>
+              ) : (
+                <span className="font-semibold text-amber-600">카비어 연동이 아직 열리지 않았습니다.</span>
+              )}
+            </p>
+          )}
         </div>
         <div className="flex items-center gap-2">
           <button

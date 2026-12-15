@@ -132,3 +132,28 @@ export function markSeen(id: number): Set<number> {
   }
   return next;
 }
+
+
+/** 우리 DB 에 둔 서류 한 장(성능점검기록부 등). */
+export interface LocalDoc {
+  id: string;
+  kind: string;
+  url: string;
+  originalName: string;
+  createdAt: string;
+  uploadedBy?: { name: string } | null;
+}
+
+/** 검차를 맡긴 우리 직원. 카비어에서 바로 접수한 건은 없다. */
+export interface Orderer {
+  id: string;
+  name: string;
+  position: string;
+  department: string | null;
+}
+
+/** 한 건에 대해 우리 쪽이 들고 있는 것 — 서랍이 한 번에 받아 온다. */
+export interface LocalInfo {
+  documents: LocalDoc[];
+  orderedBy: Orderer | null;
+}

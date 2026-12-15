@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Building2, Image as ImageIcon, Loader2, Trash2, Upload, X } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
@@ -22,6 +22,27 @@ export default function BrandingSettings({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const logoRef = useRef<HTMLInputElement>(null);
+  /*
+    창을 열면 지금 값을 서버에서 다시 읽는다.
+
+    로그인할 때 받아 둔 것만 믿으면, 이 기능이 생기기 전에 로그인해 둔 사람에게는
+    상호 칸이 **빈 채로** 뜬다. 그러면 저장 단추가 잠겨 있어서 "저장이 안 된다"가 된다.
+  */
+  const [shopCode, setShopCode] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
+
+  useEffect(() => {
+    let dead = false;
+    api<{ code: string; name: string; logoUrl: string | null; coverUrl: string | null }>('/tenant/branding')
+      .then(t => {
+        if (dead) return;
+        setShopCode(t.code);
+        setName(prev => (prev.trim() ? prev : t.name ?? ''));
+      })
+      .catch(() => undefined)
+      .finally(() => { if (!dead) setLoaded(true); });
+    return () => { dead = true; };
+  }, []);
   const coverRef = useRef<HTMLInputElement>(null);
 
   const logoUrl = user?.tenant?.logoUrl ?? null;
@@ -77,7 +98,11 @@ export default function BrandingSettings({ onClose }: { onClose: () => void }) {
         <header className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
           <div>
             <h3 className="text-base font-bold text-slate-900">상사 설정</h3>
-            <p className="text-[11px] text-slate-500">직원들이 보는 상호와 그림을 바꿉니다.</p>
+            <p className="text-[11px] text-slate-500">
+              직원들이 보는 상호와 그림을 바꿉니다.
+              {/* 발주사 코드 — 검차 목록이 어느 상사 것으로 오는지 가리는 열쇠다 */}
+              {shopCode ? <span className="ml-1 font-mono text-slate-400">({shopCode})</span> : null}
+            </p>
           </div>
           <button onClick={onClose} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100">
             <X size={18} />
@@ -104,7 +129,7 @@ export default function BrandingSettings({ onClose }: { onClose: () => void }) {
                 onClick={() => void run('name', async () => {
                   await api('/tenant/branding', { method: 'PATCH', body: { name: name.trim() } });
                 }, '상호를 바꿨습니다.')}
-                disabled={busy !== null || !name.trim() || name.trim() === user?.tenant?.name}
+                disabled={busy !== null || !loaded || !name.trim()}
                 className="rounded-xl bg-indigo-600 px-4 text-xs font-bold text-white hover:bg-indigo-500 disabled:opacity-40"
               >
                 {busy === 'name' ? <Loader2 size={14} className="animate-spin" /> : '저장'}

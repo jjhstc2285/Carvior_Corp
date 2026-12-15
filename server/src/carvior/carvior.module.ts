@@ -347,6 +347,35 @@ export class CarviorService {
     }
   }
 
+  /**
+   * 지금 이 상사가 **어느 발주사 코드로** 카비어를 보고 있는가.
+   *
+   * creds() 와 같은 차례로 고르되 **던지지 않는다.** 화면 머리에 한 줄 적어 주려고
+   * 쓰는 것이라, 연동이 안 열린 상사에서도 "아직 안 열렸다"를 말해 줘야 한다.
+   *
+   * 이 한 줄이 필요한 이유 — 상사 줄에 열쇠가 없으면 .env 열쇠로 떨어지는데, 그때
+   * 보이는 것은 **.env 주인(애니원)의 검차 목록**이다. 화면에 아무 표시가 없으면
+   * 자기 상사 자료인 줄 알고 본다.
+   */
+  async whoami(): Promise<{ partner: string | null; shopName: string | null; source: 'tenant' | 'env' | 'none' }> {
+    const tenantId = currentTenantId();
+    if (tenantId == null) {
+      return { partner: this.enabled ? this.partner : null, shopName: null, source: this.enabled ? 'env' : 'none' };
+    }
+    const tenant = await this.control.tenant.findUnique({
+      where: { id: tenantId },
+      select: { code: true, name: true, carviorClientId: true, carviorClientSecret: true },
+    });
+    if (tenant?.carviorClientId && tenant.carviorClientSecret) {
+      return { partner: tenant.code, shopName: tenant.name, source: 'tenant' };
+    }
+    const ownsEnvKey = tenant?.code === this.partner || this.tenants.singleTenant();
+    if (ownsEnvKey && this.enabled) {
+      return { partner: this.partner, shopName: tenant?.name ?? null, source: 'env' };
+    }
+    return { partner: null, shopName: tenant?.name ?? null, source: 'none' };
+  }
+
   /** .env 에 열쇠가 있는지 — 상사 줄에 열쇠가 없을 때 기댈 곳이 있는가. */
   get enabled(): boolean {
     return Boolean(this.clientId && this.clientSecret);
@@ -785,6 +814,8 @@ async function fetchUnionFree(baseUrl: string): Promise<{ used: number; limit: n
 
 @Controller('carvior')
 export class CarviorController {
+  private readonly logger = new Logger('carvior-controller');
+
   constructor(private readonly carvior: CarviorService,
     /** 성능점검기록부는 상사 자료라 상사 DB 에 둔다 */
     private readonly prisma: PrismaService,
@@ -804,8 +835,8 @@ export class CarviorController {
 
     /** 연동이 켜져 있는지 — 프론트가 탭을 보여줄지 판단한다. */
   @Get('status')
-  status() {
-    return { enabled: this.carvior.enabled };
+  async status() {
+    return { enabled: this.carvior.enabled, ...(await this.carvior.whoami()) };
   }
 
   @Get('contracts')
@@ -865,12 +896,35 @@ export class CarviorController {
       throw new ConflictException(`${carNumber}는 이미 카비어에 진단이 접수된 차량입니다.`);
     }
 
-    return this.carvior.requestInspection({
+    const result = await this.carvior.requestInspection({
       ...body,
       carNumber,
       // 리포트 완료 알림톡을 누가 받을지. 적어 보내지 않았으면 누른 사람이 받는다.
       dealerName: body.dealerName?.trim() || user.name,
     });
+
+    /*
+      누가 맡겼는지 우리 쪽에 적어 둔다.
+
+      카비어는 신청자를 글자 한 줄로만 들고 있어서, 동명이인이나 오타가 나면 나중에
+      "이 차 누가 맡겼냐"에 아무도 답을 못 한다.
+
+      ⚠ 적다가 실패해도 접수는 **이미 끝났다.** 여기서 던지면 화면에는 실패로 보이고
+        사람은 한 번 더 누른다 — 그러면 같은 차가 두 번 접수되고 진단비도 두 번 나간다.
+    */
+    const bookingId = Number((result as { id?: number | string })?.id);
+    if (Number.isFinite(bookingId)) {
+      try {
+        await this.prisma.inspectionOrder.upsert({
+          where: { bookingId },
+          create: { bookingId, carNumber, orderedById: user.id },
+          update: { orderedById: user.id },
+        });
+      } catch (e) {
+        this.logger.warn(`맡긴 사람을 적어 두지 못했습니다(접수는 됐습니다): ${(e as Error).message}`);
+      }
+    }
+    return result;
   }
 
   /** 맡긴 검차들의 진행 상태 — 전 직원이 본다. 리포트는 다 같이 봐야 쓸모가 있다. */
@@ -941,14 +995,26 @@ export class CarviorController {
      둔다 — 연동이 끊겨도 상사가 자기 서류를 찾을 수 있어야 한다.
      ──────────────────────────────────────────────────────────────────────── */
 
-  /** 이 건에 올려 둔 서류 — 전 직원이 본다. 서류는 다 같이 봐야 쓸모가 있다. */
-  @Get('inspections/:id/documents')
-  documents(@Param('id') id: string) {
-    return this.prisma.inspectionDocument.findMany({
-      where: { bookingId: Number(id) },
-      orderBy: { createdAt: 'desc' },
-      include: { uploadedBy: { select: { name: true } } },
-    });
+  /**
+   * 이 건에 대해 **우리 쪽이 들고 있는 것** — 서류와, 맡긴 직원.
+   *
+   * 한 번에 준다. 서랍을 열 때마다 두 번 물으면 느린 것이 눈에 보인다.
+   */
+  @Get('inspections/:id/local')
+  async local(@Param('id') id: string) {
+    const bookingId = Number(id);
+    const [documents, order] = await Promise.all([
+      this.prisma.inspectionDocument.findMany({
+        where: { bookingId },
+        orderBy: { createdAt: 'desc' },
+        include: { uploadedBy: { select: { name: true } } },
+      }),
+      this.prisma.inspectionOrder.findUnique({
+        where: { bookingId },
+        include: { orderedBy: { select: { id: true, name: true, position: true, department: true } } },
+      }),
+    ]);
+    return { documents, orderedBy: order?.orderedBy ?? null };
   }
 
   /** 성능점검기록부 올리기 — 관리자만. 같은 건에 다시 올리면 바뀐다. */

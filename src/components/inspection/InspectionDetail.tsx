@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Check, FileImage, FileText, MapPin, Phone, StickyNote, User, UserPlus, X } from 'lucide-react';
-import type { Inspection } from './types';
+import type { Inspection, LocalInfo } from './types';
+import { api } from '../../lib/api';
 import { STEPS, dateTimeParts, shortDateTime, statusTone, stepIndex, won } from './types';
 import AssignDriverModal from './AssignDriverModal';
 import RegistrationModal from './RegistrationModal';
@@ -35,6 +36,29 @@ export default function InspectionDetail({
   const [regOpen, setRegOpen] = useState(false);
   /** 끝났거나 취소된 건은 배정을 바꿀 수 없다 — 저쪽도 막는다 */
   const canAssign = isAdmin && row.status !== 'COMPLETED' && row.status !== 'CANCELLED';
+  /*
+    우리 쪽이 들고 있는 것 — 성능점검기록부와, 맡긴 직원.
+
+    한 번에 받아 온다. 서랍을 열 때마다 두 번 물으면 느린 것이 눈에 보인다.
+    실패해도 서랍은 그려져야 한다 — 카비어에서 온 내용이 대부분이다.
+  */
+  const [local, setLocal] = useState<LocalInfo>({ documents: [], orderedBy: null });
+  const [localLoading, setLocalLoading] = useState(true);
+
+  const loadLocal = useCallback(async () => {
+    setLocalLoading(true);
+    try {
+      setLocal(await api<LocalInfo>(`/carvior/inspections/${row.id}/local`));
+    } catch {
+      setLocal({ documents: [], orderedBy: null });
+    } finally {
+      setLocalLoading(false);
+    }
+  }, [row.id]);
+
+  useEffect(() => { void loadLocal(); }, [loadLocal]);
+
+  const perf = local.documents.find(d => d.kind === 'PERFORMANCE') ?? null;
   // ESC 로 닫기 — 서랍은 닫는 길이 두 개 이상이어야 사람이 갇히지 않는다
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -183,13 +207,36 @@ export default function InspectionDetail({
           </Row>
 
           <Row icon={<Phone size={14} />} label="접수 내용">
-            <span className="block">신청 {row.dealerName || '-'} · {made.date} {made.time}</span>
+            {/*
+              맡긴 사람. 우리 쪽에 적어 둔 직원이 있으면 그 사람(직급까지)을 보여 주고,
+              없으면 카비어가 들고 있는 글자를 그대로 쓴다 — 비즈를 거치지 않고
+              카비어에서 바로 접수한 건도 있다.
+            */}
+            <span className="block">
+              신청{' '}
+              {local.orderedBy ? (
+                <b className="text-slate-800">
+                  {local.orderedBy.name}
+                  {local.orderedBy.position ? ' ' + local.orderedBy.position : ''}
+                  {local.orderedBy.department ? ' · ' + local.orderedBy.department : ''}
+                </b>
+              ) : (
+                row.dealerName || '-'
+              )}
+              {' · '}{made.date} {made.time}
+            </span>
             {row.contact && <span className="block text-slate-500">{row.contact}</span>}
             {row.mileage != null && <span className="block text-slate-500">주행 {row.mileage.toLocaleString('ko-KR')}km</span>}
           </Row>
 
           {/* 법정 성능점검기록부 — 상사 자료라 우리 쪽에 보관한다 */}
-          <PerformanceDocRow row={row} />
+          <PerformanceDocRow
+            row={row}
+            doc={perf}
+            loading={localLoading}
+            isAdmin={isAdmin}
+            onReload={() => void loadLocal()}
+          />
 
           {row.additionalMemo && (
             <Row icon={<StickyNote size={14} />} label="남기신 메모">
