@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { KeyRound, X } from 'lucide-react';
 import { changePassword } from '../../lib/auth';
 import { ApiError } from '../../lib/api';
@@ -57,7 +58,12 @@ export default function ChangePasswordModal({ onClose }: Props) {
     'h-11 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 text-sm text-slate-900 outline-none transition ' +
     'placeholder:text-slate-300 focus:border-indigo-500 focus:bg-white focus:ring-4 focus:ring-indigo-500/10';
 
-  return (
+  /*
+    화면 맨 위에 직접 건다(포털) — TopBar 에 backdrop-blur 가 걸려 있어서, 그 안의
+    position:fixed 는 화면이 아니라 헤더 띠 안쪽에 갇힌다. 머리글만 한 줄 보이고
+    입력칸은 잘려서 글씨도 못 친다.
+  */
+  return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4" onClick={onClose}>
       <div
         className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-xl"
@@ -119,6 +125,7 @@ export default function ChangePasswordModal({ onClose }: Props) {
           {busy ? '바꾸는 중…' : '비밀번호 바꾸기'}
         </button>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

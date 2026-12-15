@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Building2, Image as ImageIcon, Loader2, Trash2, Upload, X } from 'lucide-react';
 import { api, ApiError } from '../lib/api';
 import { fetchMe } from '../lib/auth';
@@ -62,7 +63,15 @@ export default function BrandingSettings({ onClose }: { onClose: () => void }) {
       await api('/tenant/branding/clear', { method: 'POST', body: { field } });
     }, '기본 모습으로 되돌렸습니다.');
 
-  return (
+  /*
+    화면 맨 위에 직접 건다(포털).
+
+    이 모달은 TopBar 안의 내 메뉴에서 열리는데, TopBar 에 backdrop-blur 가 걸려 있다.
+    backdrop-filter 가 걸린 요소는 그 안의 position:fixed 의 기준이 되어 버려서,
+    화면 전체가 아니라 **헤더 띠 안쪽**에 갇힌다 — 머리글 한 줄만 보이고 입력칸은
+    잘려서 글씨도 못 친다. body 에 직접 걸어야 화면 기준이 된다.
+  */
+  return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4">
       <div className="flex max-h-full w-full max-w-lg flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
         <header className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
@@ -129,7 +138,8 @@ export default function BrandingSettings({ onClose }: { onClose: () => void }) {
           />
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
