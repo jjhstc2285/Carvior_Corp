@@ -211,6 +211,7 @@ model Employee {
   photoSets VehiclePhotoSet[]
   condolences Condolence[]
   notices     Notice[]
+  inspectionDocuments InspectionDocument[]
 }
 
 model EmployeePhone {
@@ -2531,4 +2532,42 @@ enum TelegramRoom {
   BROADCAST // 공지방 — 전 직원이 본다. 금액은 안 간다
   SALE // 입금확인방 — 차량판매가가 바뀌면
   PURCHASE // 매입방 — 차를 사오면
+}
+
+/**
+ * 검차 건에 붙는 서류 — 지금은 법정 성능점검기록부.
+ *
+ * 왜 카비어가 아니라 여기 두나. 성능·상태점검기록부는 **상사 자료**다. 성능점검업체가
+ * 발급해 주고, 상사가 차를 팔 때 매물에 올리는 서류다 — 카비어(검차)가 만들지도,
+ * 쓰지도 않는다. 카비어 쪽에 두면 남의 운영 DB 에 상사 서류가 쌓이고, 상사가 바뀌거나
+ * 연동이 끊기면 자기 서류를 못 찾는다.
+ *
+ * 검차 건 번호(카비어 bookingId)로 매단다. 차량번호도 같이 적어 두는 이유 — 연동이
+ * 끊겨 목록을 못 받아 와도 "무슨 차 서류였는지"는 남아야 한다.
+ */
+model InspectionDocument {
+  id String @id @default(cuid())
+
+  /// 카비어 검차 건 번호. 한 건에 종류마다 한 장.
+  bookingId Int
+  /// PERFORMANCE = 법정 성능점검기록부. 종류가 늘면 여기에 더한다.
+  kind      String @default("PERFORMANCE") @db.VarChar(20)
+
+  /// 끊겨도 무슨 차였는지 남게
+  carNumber String @db.VarChar(20)
+
+  url          String @db.VarChar(300)
+  /// 올린 사람이 고른 파일 이름 — 목록에 그대로 보여 준다
+  originalName String @db.VarChar(200)
+
+  uploadedById String
+  uploadedBy   Employee @relation(fields: [uploadedById], references: [id])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  /// 같은 건에 같은 종류를 두 장 두지 않는다 — 어느 것이 진짜인지 모르게 된다
+  @@unique([bookingId, kind])
+  @@index([carNumber])
+  @@index([uploadedById])
 }

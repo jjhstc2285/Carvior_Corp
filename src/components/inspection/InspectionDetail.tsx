@@ -4,6 +4,7 @@ import type { Inspection } from './types';
 import { STEPS, dateTimeParts, shortDateTime, statusTone, stepIndex, won } from './types';
 import AssignDriverModal from './AssignDriverModal';
 import RegistrationModal from './RegistrationModal';
+import PerformanceDocRow from './PerformanceDocRow';
 
 /**
  * 검차 한 건을 펼쳐 보는 서랍.
@@ -186,6 +187,9 @@ export default function InspectionDetail({
             {row.contact && <span className="block text-slate-500">{row.contact}</span>}
             {row.mileage != null && <span className="block text-slate-500">주행 {row.mileage.toLocaleString('ko-KR')}km</span>}
           </Row>
+
+          {/* 법정 성능점검기록부 — 상사 자료라 우리 쪽에 보관한다 */}
+          <PerformanceDocRow row={row} />
 
           {row.additionalMemo && (
             <Row icon={<StickyNote size={14} />} label="남기신 메모">

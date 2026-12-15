@@ -3,6 +3,7 @@ import {
   Body,
   ConflictException,
   Controller,
+  Delete,
   Get,
   Param,
   Patch,
@@ -23,6 +24,8 @@ import { Public } from '../auth/public.decorator';
 import { Roles } from '../auth/roles.decorator';
 import { CurrentUser, type AuthUser } from '../auth/current-user.decorator';
 import { ControlPrismaService } from '../prisma/control-prisma.service';
+import { PrismaService } from '../prisma/prisma.service';
+import { StorageService } from '../storage/storage.service';
 import { TenantClientRegistry } from '../tenants/tenant-client.registry';
 import { currentTenantId } from '../tenants/tenant-context';
 import { decryptSecret } from '../common/secret.util';
@@ -782,7 +785,11 @@ async function fetchUnionFree(baseUrl: string): Promise<{ used: number; limit: n
 
 @Controller('carvior')
 export class CarviorController {
-  constructor(private readonly carvior: CarviorService) {}
+  constructor(private readonly carvior: CarviorService,
+    /** 성능점검기록부는 상사 자료라 상사 DB 에 둔다 */
+    private readonly prisma: PrismaService,
+    private readonly storage: StorageService,
+  ) {}
 
 /**
    * 조합임원 검차 선착순 남은 자리 — 홈 안내 팝업이 읽는다.
@@ -927,6 +934,73 @@ export class CarviorController {
       },
       file ? { buffer: file.buffer, mimetype: file.mimetype, originalname: file.originalname } : undefined,
     );
+  }
+
+  /* ── 법정 성능점검기록부 ───────────────────────────────────────────────────
+     성능점검업체가 발급해 주는 서류다. 카비어가 만들지도 쓰지도 않으므로 우리 DB 에
+     둔다 — 연동이 끊겨도 상사가 자기 서류를 찾을 수 있어야 한다.
+     ──────────────────────────────────────────────────────────────────────── */
+
+  /** 이 건에 올려 둔 서류 — 전 직원이 본다. 서류는 다 같이 봐야 쓸모가 있다. */
+  @Get('inspections/:id/documents')
+  documents(@Param('id') id: string) {
+    return this.prisma.inspectionDocument.findMany({
+      where: { bookingId: Number(id) },
+      orderBy: { createdAt: 'desc' },
+      include: { uploadedBy: { select: { name: true } } },
+    });
+  }
+
+  /** 성능점검기록부 올리기 — 관리자만. 같은 건에 다시 올리면 바뀐다. */
+  @Roles(Role.ADMIN)
+  @Post('inspections/:id/documents')
+  @UseInterceptors(
+    FileInterceptor('file', { storage: memoryStorage(), limits: { fileSize: 20 * 1024 * 1024, files: 1 } }),
+  )
+  async addDocument(
+    @Param('id') id: string,
+    @Body() body: { carNumber?: string; kind?: string },
+    @CurrentUser() user: AuthUser,
+    @UploadedFile() file?: Express.Multer.File,
+  ) {
+    if (!file) throw new BadRequestException('올릴 파일이 없습니다.');
+    const bookingId = Number(id);
+    if (!Number.isFinite(bookingId)) throw new BadRequestException('접수 번호가 올바르지 않습니다.');
+    const kind = (body?.kind ?? 'PERFORMANCE').trim() || 'PERFORMANCE';
+
+    const before = await this.prisma.inspectionDocument.findUnique({
+      where: { bookingId_kind: { bookingId, kind } },
+    });
+    const url = await this.storage.save(file, 'inspection/documents');
+    const row = await this.prisma.inspectionDocument.upsert({
+      where: { bookingId_kind: { bookingId, kind } },
+      create: {
+        bookingId,
+        kind,
+        carNumber: (body?.carNumber ?? '').trim().slice(0, 20),
+        url,
+        originalName: file.originalname.slice(0, 200),
+        uploadedById: user.id,
+      },
+      update: { url, originalName: file.originalname.slice(0, 200), uploadedById: user.id },
+    });
+    // 옛 파일은 DB 가 새 주소를 받은 뒤에 치운다 — 먼저 지웠다가 실패하면 깨진 주소가 남는다
+    if (before?.url && before.url !== url) await this.storage.remove(before.url).catch(() => undefined);
+    return row;
+  }
+
+  /** 잘못 올린 것 지우기 — 관리자만. */
+  @Roles(Role.ADMIN)
+  @Delete('inspections/:id/documents/:kind')
+  async removeDocument(@Param('id') id: string, @Param('kind') kind: string) {
+    const bookingId = Number(id);
+    const row = await this.prisma.inspectionDocument.findUnique({
+      where: { bookingId_kind: { bookingId, kind } },
+    });
+    if (!row) return { ok: true };
+    await this.prisma.inspectionDocument.delete({ where: { id: row.id } });
+    await this.storage.remove(row.url).catch(() => undefined);
+    return { ok: true };
   }
 }
 
