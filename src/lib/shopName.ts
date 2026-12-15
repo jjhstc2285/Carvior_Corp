@@ -13,3 +13,20 @@ export function useShopName(fallback = '우리 상사'): string {
   const { user } = useAuth();
   return user?.tenant?.name?.trim() || fallback;
 }
+
+/**
+ * 상사가 올린 로고 주소. 안 올렸으면 null — 부르는 쪽이 기본 마크로 떨어뜨린다.
+ *
+ * 옛 세션(간판 기능 전에 로그인해 둔 사람)에는 이 칸 자체가 없다. 그때도 null 이
+ * 나와야 화면이 안 깨진다.
+ */
+export function useShopLogo(): string | null {
+  const { user } = useAuth();
+  return user?.tenant?.logoUrl?.trim() || null;
+}
+
+/** 홈 맨 위 띠에 깔 사진. 없으면 null — 기본 사진(/home-cover.jpg)을 쓴다. */
+export function useShopCover(): string | null {
+  const { user } = useAuth();
+  return user?.tenant?.coverUrl?.trim() || null;
+}

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown, KeyRound, LogOut } from 'lucide-react';
+import { Building2, ChevronDown, KeyRound, LogOut } from 'lucide-react';
 import { useAuth } from '../authStore';
 import type { AuthProvider } from '../lib/auth';
 import ChangePasswordModal from './auth/ChangePasswordModal';
 import PushToggle from './PushToggle';
+import BrandingSettings from './BrandingSettings';
 
 const PROVIDER_LABEL: Record<AuthProvider, string> = {
   KAKAO: '카카오',
@@ -15,6 +16,7 @@ export default function UserMenu() {
   const { user, logout } = useAuth();
   const [open, setOpen] = useState(false);
   const [pwOpen, setPwOpen] = useState(false);
+  const [brandOpen, setBrandOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
 
   // 바깥 클릭·ESC로 닫기
@@ -67,6 +69,18 @@ export default function UserMenu() {
           </div>
           <PushToggle />
           {/*
+            상호·로고·대문 사진. 관리자만 보인다 — 간판은 상사 한 곳의 것이라
+            직원이 각자 바꾸면 서로 다른 화면을 보게 된다(서버도 다시 막는다).
+          */}
+          {user.role === 'ADMIN' && (
+            <button
+              onClick={() => { setOpen(false); setBrandOpen(true); }}
+              className="flex w-full items-center gap-2 px-3.5 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50"
+            >
+              <Building2 size={15} /> 상사 설정
+            </button>
+          )}
+          {/*
             카카오·네이버로만 들어오는 사람에게는 안 보인다 — 그쪽 계정에는 비밀번호가
             없어서, 눌러 봐야 "비밀번호를 쓰지 않는 계정입니다"만 나온다.
           */}
@@ -88,6 +102,7 @@ export default function UserMenu() {
       )}
 
       {pwOpen && <ChangePasswordModal onClose={() => setPwOpen(false)} />}
+      {brandOpen && <BrandingSettings onClose={() => setBrandOpen(false)} />}
     </div>
   );
 }

@@ -30,7 +30,7 @@ import {
 } from 'lucide-react';
 import type { ModuleKey } from '../modules';
 import { useEscClose } from '../lib/useEscClose';
-import { useShopName } from '../lib/shopName';
+import { useShopLogo, useShopName } from '../lib/shopName';
 
 interface Props {
   active: ModuleKey;
@@ -152,6 +152,7 @@ export default function Sidebar({
   modules,
 }: Props) {
   const shopName = useShopName('카비어 비즈');
+  const logoUrl = useShopLogo();
   const [query, setQuery] = useState('');
 
   /*
@@ -259,12 +260,23 @@ export default function Sidebar({
     <>
       <div className="flex items-center justify-between px-4 py-4">
         <div className="flex items-center gap-2">
-          {/* 카비어 마크. public/ 에 두고 경로로 부른다 — 번들에 안 섞여서 브라우저가 따로 캐시한다 */}
-          <img src="/carvior-mark.svg" alt="" className="h-8 w-8 rounded-lg" />
+          {/*
+            상사 간판.
+
+            올린 로고가 있으면 그것을, 없으면 카비어 마크를 쓴다. 상호 아래에 제품
+            이름("CARVIOR BIZ")을 박지 않는 이유 — 상사 직원 눈에는 자기 회사 전산으로
+            보여야 하고, 사장님이 거래처 앞에서 화면을 펼칠 수 있어야 한다.
+            (카비어 마크는 public/ 에 두고 경로로 부른다 — 번들에 안 섞여서 따로 캐시된다)
+          */}
+          <img
+            src={logoUrl || '/carvior-mark.svg'}
+            alt=""
+            className="h-8 w-8 rounded-lg object-contain"
+            onError={e => { (e.currentTarget as HTMLImageElement).src = '/carvior-mark.svg'; }}
+          />
           <div className="leading-tight">
             {/* 회사 이름은 박아 두지 않는다 — 들어온 상사 이름으로 불려야 한다 */}
             <span className="block text-[15px] font-bold text-slate-800">{shopName}</span>
-            <span className="block text-[10px] font-bold tracking-wider text-violet-500">CARVIOR BIZ</span>
           </div>
         </div>
         <button onClick={onMobileClose} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 md:hidden">

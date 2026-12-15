@@ -15,6 +15,7 @@ import { useStore } from '../../store';
 import { useAuth } from '../../authStore';
 import { api } from '../../lib/api';
 import { goTo } from '../../lib/goto';
+import { useShopCover } from '../../lib/shopName';
 import type { ManagedVehicle } from '../../types';
 import type { ModuleKey } from '../../modules';
 import HomeClockCard from './HomeClockCard';
@@ -66,6 +67,8 @@ const STATUS_TONE: Record<string, string> = {
 export default function HomeModule() {
   const { state } = useStore();
   const { user } = useAuth();
+  /** 상사가 올린 대문 사진. 없으면 기본 사진을 쓴다. */
+  const coverUrl = useShopCover();
   /*
     상사가 검차를 켜 뒀는지. 안 켠 상사에게 배너를 보여 주면 눌렀을 때 아무 데도
     못 간다. 사이드바의 canSee 와 같은 기준이다 — modules 가 아예 없으면(옛 세션)
@@ -146,7 +149,7 @@ export default function HomeModule() {
         */}
         <div className="relative flex h-full min-h-[210px] w-full items-center overflow-hidden rounded-2xl bg-gradient-to-br from-slate-100 via-sky-50 to-indigo-50 px-6 py-7 sm:px-8">
           <img
-            src="/home-cover.jpg"
+            src={coverUrl || '/home-cover.jpg'}
             alt=""
             aria-hidden
             className="pointer-events-none absolute right-0 top-0 h-full w-auto max-w-none select-none"

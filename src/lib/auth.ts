@@ -23,6 +23,12 @@ export interface AuthUser {
     code: string;
     name: string;
     modules: string[];
+    /**
+     * 상사 제 간판. 안 올렸으면 null — 그때는 카비어 마크와 기본 대문 사진을 쓴다.
+     * 옛 세션에는 이 칸 자체가 없다(선택인 이유).
+     */
+    logoUrl?: string | null;
+    coverUrl?: string | null;
   };
 }
 

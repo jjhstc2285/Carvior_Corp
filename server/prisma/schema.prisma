@@ -67,6 +67,13 @@ model Tenant {
   carviorClientId     String? @db.VarChar(80)
   carviorClientSecret String? @db.Text
 
+  /// 상사 제 간판 — 왼쪽 위 로고와 홈 대문 사진.
+  ///
+  /// 상사 직원 눈에는 자기 회사 전산으로 보여야 한다. 비워 두면 카비어 마크와 기본
+  /// 대문 사진을 쓴다. 관리자가 설정에서 직접 올린다(TenantBrandingController).
+  logoUrl  String? @db.VarChar(300)
+  coverUrl String? @db.VarChar(300)
+
   active    Boolean  @default(true)
   createdAt DateTime @default(now())
 

@@ -69,6 +69,9 @@ export interface LoginResult {
       code: string;
       name: string;
       modules: string[];
+      /** 상사 제 간판. 안 올렸으면 null — 그때는 카비어 마크와 기본 대문을 쓴다. */
+      logoUrl: string | null;
+      coverUrl: string | null;
     };
   };
 }
@@ -646,7 +649,7 @@ export class AuthService {
     // 다시 로그인해야 보이면, 그걸 "안 켜졌다"로 받아들인다.
     const tenant = await this.control.tenant.findUnique({
       where: { id: employee.tenantId },
-      select: { id: true, code: true, name: true, modules: true, active: true },
+      select: { id: true, code: true, name: true, modules: true, active: true, logoUrl: true, coverUrl: true },
     });
     if (!tenant || !tenant.active) {
       throw new UnauthorizedException('사용할 수 없는 상사 계정입니다. 카비어 담당자에게 문의해 주세요.');
@@ -668,6 +671,8 @@ export class AuthService {
           code: tenant.code,
           name: tenant.name,
           modules: parseModules(tenant.modules),
+          logoUrl: tenant.logoUrl ?? null,
+          coverUrl: tenant.coverUrl ?? null,
         },
       },
     };
