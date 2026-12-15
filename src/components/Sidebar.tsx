@@ -106,8 +106,7 @@ const NAV_GROUPS: {
     icon: Car,
     items: [
       { key: 'vehicle', label: '차량 관리', icon: Car },
-      // 카비어 평가사에게 맡긴 검차 — 맡기는 것과 진행 상태를 한자리에서 본다
-      { key: 'inspection', label: '검차 관리', icon: ScanSearch },
+      // ⚠ 검차는 여기 넣지 않는다 — 갈래 밖 윗자리에 따로 있다(아래 렌더 참고).
       { key: 'parking', label: '주차장 관리', icon: ParkingSquare },
       { key: 'property', label: '부동산 정보', icon: Home },
       { key: 'cleaning', label: '청소 관리', icon: Sparkles },
@@ -210,7 +209,15 @@ export default function Sidebar({
       q && '홈'.includes(q)
         ? [{ title: '', icon: House, items: [{ key: 'home' as ModuleKey, label: '홈', icon: House }] }]
         : [];
-    return [...home, ...NAV_GROUPS].map(g => ({
+    /*
+      검차도 갈래 밖에 있다 — 홈과 같은 이유로 검색 결과에는 끼워 넣는다.
+      이름으로 찾는 사람에게 "없는 메뉴" 로 보이면 안 된다.
+    */
+    const inspection =
+      q && '검차 관리'.includes(q) && canSee('inspection')
+        ? [{ title: '', icon: ScanSearch, items: [{ key: 'inspection' as ModuleKey, label: '검차 관리', icon: ScanSearch }] }]
+        : [];
+    return [...home, ...inspection, ...NAV_GROUPS].map(g => ({
       ...g,
       items: g.items.filter(i => canSee(i.key) && (!q || i.label.toLowerCase().includes(q))),
     })).filter(g => g.items.length > 0);
@@ -310,6 +317,37 @@ export default function Sidebar({
           >
             <House size={16} className={active === 'home' ? 'text-white' : 'text-slate-400'} />
             홈
+          </button>
+        )}
+
+        {/*
+          검차도 갈래에 안 넣는다.
+
+          전에는 '차량 · 시설' 안 두 번째 줄이었다. 갈래는 접혀 있으니 두 번 눌러야
+          닿았고, 그 사이에 주차장·청소와 같은 무게로 보였다. 이건 상사가 우리에게
+          **돈을 쓰는 자리**다 — 관리 기능은 공짜로 주고 여기서 받는다. 들어오자마자
+          보여야 한다.
+
+          테두리를 둘러 윗자리 두 줄(홈·검차)을 아래 갈래들과 눈으로 갈라 둔다.
+        */}
+        {!searching && canSee('inspection') && (
+          <button
+            onClick={() => go('inspection')}
+            className={`mb-3 flex w-full items-center gap-2.5 rounded-lg border px-3 py-2 text-sm transition-colors ${
+              active === 'inspection'
+                ? 'border-indigo-600 bg-indigo-600 font-semibold text-white'
+                : 'border-indigo-200 bg-indigo-50/60 font-semibold text-indigo-700 hover:bg-indigo-50'
+            }`}
+          >
+            <ScanSearch size={16} className={active === 'inspection' ? 'text-white' : 'text-indigo-500'} />
+            검차 관리
+            <span
+              className={`ml-auto text-[10px] font-bold ${
+                active === 'inspection' ? 'text-indigo-100' : 'text-indigo-400'
+              }`}
+            >
+              평가사 출장
+            </span>
           </button>
         )}
         {searching && groups.length === 0 && (

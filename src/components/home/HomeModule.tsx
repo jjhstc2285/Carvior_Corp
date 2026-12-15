@@ -8,9 +8,11 @@ import {
   MessageSquare,
   Pin,
   NotebookPen,
+  ScanSearch,
   ShoppingCart,
 } from 'lucide-react';
 import { useStore } from '../../store';
+import { useAuth } from '../../authStore';
 import { api } from '../../lib/api';
 import { goTo } from '../../lib/goto';
 import type { ManagedVehicle } from '../../types';
@@ -63,6 +65,13 @@ const STATUS_TONE: Record<string, string> = {
 
 export default function HomeModule() {
   const { state } = useStore();
+  const { user } = useAuth();
+  /*
+    상사가 검차를 켜 뒀는지. 안 켠 상사에게 배너를 보여 주면 눌렀을 때 아무 데도
+    못 간다. 사이드바의 canSee 와 같은 기준이다 — modules 가 아예 없으면(옛 세션)
+    보여 준다. 거기서도 같은 이유로 그렇게 한다.
+  */
+  const inspectionOn = !user?.tenant?.modules || user.tenant.modules.includes('inspection');
   const [vehicles, setVehicles] = useState<ManagedVehicle[]>([]);
   const [notices, setNotices] = useState<Notice[]>([]);
   // 홈에서 바로 펴 본다 — 읽기만 하는 일에 화면을 두 번 넘기게 두지 않는다
@@ -196,9 +205,39 @@ export default function HomeModule() {
               )}
           </Panel>
 
-        <div className="xl:col-span-2">
+        <div className="xl:col-span-2 flex h-full flex-col gap-4">
+            {/*
+              검차는 바로가기 타일로 안 둔다.
+
+              여섯 칸에 한 칸을 더하면 상담·차량·일지와 같은 무게가 된다. 이건 상사가
+              우리에게 **돈을 쓰는 자리**다 — 관리 기능은 공짜로 주고 여기서 받는다.
+              한 줄을 통째로 주고, 무엇을 해 주는 건지 한 문장으로 적는다.
+            */}
+            {inspectionOn && (
+              <button
+                onClick={() => goTo('inspection')}
+                className="group flex items-center gap-4 rounded-2xl bg-gradient-to-r from-indigo-600 to-violet-600 px-5 py-4 text-left text-white transition hover:brightness-110"
+              >
+                <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-white/15">
+                  <ScanSearch size={22} />
+                </span>
+                <span className="min-w-0">
+                  <span className="flex items-center gap-1 text-base font-bold">
+                    차 보러 가지 마세요
+                    <ChevronRight size={16} className="transition group-hover:translate-x-0.5" />
+                  </span>
+                  <span className="mt-1 block text-xs text-indigo-100">
+                    카비어 평가사가 대신 가서 진단 리포트를 올려 줍니다 · 배정·진행 상태도 여기서
+                  </span>
+                </span>
+                <span className="ml-auto hidden shrink-0 rounded-lg bg-white/15 px-3 py-1.5 text-xs font-bold sm:block">
+                  검차 맡기기
+                </span>
+              </button>
+            )}
+
             {/* 바로가기 — 매일 손이 가는 것만. 다 늘어놓으면 메뉴를 한 벌 더 만드는 셈이다 */}
-            <div className="grid h-full grid-cols-2 gap-4 sm:grid-cols-3">
+            <div className="grid flex-1 grid-cols-2 gap-4 sm:grid-cols-3">
               {SHORTCUTS.map(s => {
                 const Icon = s.icon;
                 return (

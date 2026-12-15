@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Search, X } from 'lucide-react';
+import { AlertTriangle, MapPin, Search, Users, X } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import { alertSuccess } from '../../lib/alert';
 import { useEscClose } from '../../lib/useEscClose';
 import { digitsOnly } from '../../lib/money';
+import { openPostcode } from '../../lib/postcode';
 
 /**
  * 카비어 평가사에게 검차를 맡긴다.
@@ -27,6 +28,21 @@ interface SlotsResponse {
   /** false면 그 주소를 담당하는 평가사가 아예 없다 — 시간 문제가 아니다 */
   regionCovered: boolean;
   slots: Slot[];
+  /**
+   * 그 지역에서 지금 활동 중인 평가사들. 저쪽이 원래 같이 보내 주는데 안 쓰고 있었다.
+   * "아무도 안 올까 봐" 가 맡기기 전 가장 큰 망설임이라, 몇 분이 계신지는 보여 준다.
+   */
+  activeDrivers?: { name: string }[];
+}
+
+/** 오전/오후로 가른다 — 열두 칸이 한 줄로 늘어서 있으면 눈이 짚을 곳이 없다. */
+function splitHalfDay(slots: Slot[]): { title: string; slots: Slot[] }[] {
+  const am = slots.filter(s => Number(s.time.slice(0, 2)) < 12);
+  const pm = slots.filter(s => Number(s.time.slice(0, 2)) >= 12);
+  return [
+    { title: '오전', slots: am },
+    { title: '오후', slots: pm },
+  ].filter(g => g.slots.length > 0);
 }
 
 interface OrderResult {
@@ -86,6 +102,8 @@ export default function InspectionOrderModal({ seed, onClose, onOrdered }: Props
   const [customerContact, setCustomerContact] = useState(seed?.customerContact ?? '');
   const [memo, setMemo] = useState('');
 
+  // 주소 검색을 못 불러온 경우에만 직접 입력으로 떨어진다 — 평소엔 검색으로만 넣는다.
+  const [manualAddress, setManualAddress] = useState(false);
   const [slots, setSlots] = useState<SlotsResponse | null>(null);
   const [slotsLoading, setSlotsLoading] = useState(false);
   const [duplicate, setDuplicate] = useState(false);
@@ -257,14 +275,48 @@ export default function InspectionOrderModal({ seed, onClose, onOrdered }: Props
         )}
 
         <div className="mt-4 space-y-3">
+          {/*
+            주소는 검색으로 넣는다.
+
+            손으로 치면 오타·줄임말이 그대로 들어가는데, 저쪽은 **이 글자로** 담당
+            평가사를 찾는다. 한 글자가 틀리면 "이 지역을 담당하는 평가사가 없습니다" 가
+            뜨고, 적은 사람은 왜인지 알 길이 없다.
+          */}
           <div>
             <label className={LABEL}>차량 위치 (주소) *</label>
-            <input
-              value={address}
-              onChange={e => setAddress(e.target.value)}
-              placeholder="평가사가 찾아갈 주소 — 차주 위치 또는 단지 주소"
-              className={`${FIELD} mt-1`}
-            />
+            {manualAddress ? (
+              <input
+                value={address}
+                onChange={e => setAddress(e.target.value)}
+                placeholder="평가사가 찾아갈 주소 — 차주 위치 또는 단지 주소"
+                className={`${FIELD} mt-1`}
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  void openPostcode()
+                    .then(r => {
+                      setAddress(r.address);
+                      // 건물명을 상세 주소 머리에 넣어 둔다 — 동·호수만 더 적으면 된다.
+                      if (r.buildingName && !detailAddress.trim()) setDetailAddress(r.buildingName);
+                    })
+                    // 스크립트를 못 받아왔다(사내망 차단 등). 막지 않고 직접 적게 연다.
+                    .catch(() => setManualAddress(true));
+                }}
+                className={`mt-1 flex w-full items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-sm transition-colors ${
+                  address
+                    ? 'border-slate-200 text-slate-800 hover:border-indigo-400'
+                    : 'border-dashed border-slate-300 text-slate-400 hover:border-indigo-400'
+                }`}
+              >
+                <MapPin size={14} className="shrink-0 text-indigo-500" />
+                <span className="min-w-0 flex-1 truncate">{address || '주소 검색하기'}</span>
+                <span className="shrink-0 text-[11px] font-semibold text-indigo-600">
+                  {address ? '다시 찾기' : '검색'}
+                </span>
+              </button>
+            )}
             <input
               value={detailAddress}
               onChange={e => setDetailAddress(e.target.value)}
@@ -290,11 +342,25 @@ export default function InspectionOrderModal({ seed, onClose, onOrdered }: Props
             </div>
           </div>
 
-          {/* 시간 — 그 주소·그 날에 갈 수 있는 평가사가 있는 칸만 누를 수 있다 */}
+          {/*
+            시간 — 그 주소·그 날에 갈 수 있는 평가사가 있는 칸만 누를 수 있다.
+
+            열두 칸 넘는 시각이 한 줄로 늘어서 있으면 눈이 짚을 곳이 없어서, 오전·오후로
+            가르고 못 가는 칸은 뒤로 물린다. 몇 분이 그 지역에 계신지도 같이 적는다 —
+            "아무도 안 올까 봐" 가 맡기기 전 가장 큰 망설임인데, 저쪽이 그 숫자를 이미
+            보내 주고 있었는데 안 쓰고 있었다.
+          */}
           <div>
-            <label className={LABEL}>시간 *</label>
+            <div className="flex items-end justify-between">
+              <label className={LABEL}>시간 *</label>
+              {!!slots?.activeDrivers?.length && (
+                <span className="flex items-center gap-1 text-[11px] font-semibold text-emerald-600">
+                  <Users size={12} />이 지역 평가사 {slots.activeDrivers.length}명 활동 중
+                </span>
+              )}
+            </div>
             {address.trim().length < 4 ? (
-              <p className="mt-1 text-[11px] text-slate-400">주소를 먼저 적어 주세요.</p>
+              <p className="mt-1 text-[11px] text-slate-400">주소를 먼저 골라 주세요.</p>
             ) : slotsLoading ? (
               <p className="mt-1 text-[11px] text-slate-400">갈 수 있는 시간을 확인하는 중…</p>
             ) : !slots ? (
@@ -305,27 +371,44 @@ export default function InspectionOrderModal({ seed, onClose, onOrdered }: Props
                 이 지역을 담당하는 평가사가 없습니다. 카비어 담당자에게 문의해 주세요.
               </p>
             ) : openSlots.length === 0 ? (
-              <p className="mt-1 text-[11px] font-medium text-amber-700">
-                그 날은 갈 수 있는 평가사가 없습니다. 다른 날짜를 골라 주세요.
+              <p className="mt-1 flex items-start gap-1.5 rounded-lg bg-amber-50 px-2.5 py-2 text-[11px] font-medium text-amber-800">
+                <AlertTriangle size={13} className="mt-px shrink-0" />
+                그 날은 갈 수 있는 평가사가 없습니다. 위에서 다른 날짜를 골라 주세요.
               </p>
             ) : (
-              <div className="mt-1 flex flex-wrap gap-1.5">
-                {slots.slots.map(s => (
-                  <button
-                    key={s.time}
-                    disabled={!s.available}
-                    onClick={() => setTime(s.time)}
-                    className={`rounded-lg border px-2.5 py-1 text-xs transition-colors ${
-                      time === s.time
-                        ? 'border-indigo-500 bg-indigo-600 font-bold text-white'
-                        : s.available
-                          ? 'border-slate-200 bg-white text-slate-600 hover:border-indigo-300'
-                          : 'cursor-not-allowed border-slate-100 bg-slate-50 text-slate-300'
-                    }`}
-                  >
-                    {s.time}
-                  </button>
+              <div className="mt-1.5 space-y-2">
+                {splitHalfDay(slots.slots).map(group => (
+                  <div key={group.title}>
+                    <p className="mb-1 text-[10px] font-bold text-slate-400">
+                      {group.title}
+                      <span className="ml-1 font-medium text-slate-300">
+                        {group.slots.filter(x => x.available).length}칸 가능
+                      </span>
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {group.slots.map(x => (
+                        <button
+                          key={x.time}
+                          type="button"
+                          disabled={!x.available}
+                          onClick={() => setTime(x.time)}
+                          className={`rounded-lg border px-2.5 py-1 text-xs transition-colors ${
+                            time === x.time
+                              ? 'border-indigo-500 bg-indigo-600 font-bold text-white'
+                              : x.available
+                                ? 'border-slate-200 bg-white text-slate-600 hover:border-indigo-300'
+                                : 'cursor-not-allowed border-transparent bg-slate-50 text-slate-300 line-through'
+                          }`}
+                        >
+                          {x.time}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 ))}
+                <p className="text-[10px] text-slate-400">
+                  줄이 그어진 시각은 그 시간에 갈 수 있는 평가사가 없습니다.
+                </p>
               </div>
             )}
           </div>
