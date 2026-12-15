@@ -15,6 +15,8 @@ export interface Inspection {
   preferredDateTime: string | null;
   /** 배정된 평가사 이름. 배정 전이면 없다 */
   assignedDriverName: string | null;
+  /** 이름만으로는 동명이인을 못 가린다 — 평가사별 기록은 이 번호로 묶는다 */
+  assignedDriverId?: string | null;
   dealerName: string | null;
   mileage: number | null;
   /** 진단이 끝나고 리포트가 올라오면 생긴다 */
@@ -156,4 +158,54 @@ export interface Orderer {
 export interface LocalInfo {
   documents: LocalDoc[];
   orderedBy: Orderer | null;
+  /** 이 건에 적어 둔 문제 제기. 없으면 null */
+  claim?: Claim | null;
+}
+
+/** 고객이 리포트 화면에서 남긴 후기. 우리는 읽기만 한다. */
+export interface Review {
+  id: number;
+  bookingId: number;
+  driverId: string | null;
+  driverName: string | null;
+  carNumber: string | null;
+  rating: number;
+  comment: string | null;
+  createdAt: string;
+}
+
+/** 과진단·오진단 같은 문제 제기. 우리 DB 에만 있다. */
+export interface Claim {
+  id: string;
+  bookingId: number;
+  carNumber: string;
+  driverId: string | null;
+  driverName: string | null;
+  kind: string;
+  note: string;
+  createdAt: string;
+  createdBy?: { name: string; position: string } | null;
+}
+
+/** 우리 건에서 빼 둔 평가사. */
+export interface Excluded {
+  id: string;
+  driverId: string;
+  driverName: string;
+  reason: string;
+  createdAt: string;
+  createdBy?: { name: string } | null;
+}
+
+/** 문제 제기 종류 — 글자는 한 곳에서만 정한다. */
+export const CLAIM_KINDS: { key: string; label: string; hint: string }[] = [
+  { key: 'OVER', label: '과진단', hint: '없는 하자를 있다고 했거나 과하게 잡았습니다' },
+  { key: 'WRONG', label: '오진단', hint: '있는 하자를 놓쳤거나 잘못 봤습니다' },
+  { key: 'LATE', label: '지연', hint: '늦게 왔거나 리포트가 늦었습니다' },
+  { key: 'ATTITUDE', label: '응대', hint: '고객·직원 응대에 문제가 있었습니다' },
+  { key: 'ETC', label: '기타', hint: '' },
+];
+
+export function claimLabel(kind: string): string {
+  return CLAIM_KINDS.find(k => k.key === kind)?.label ?? kind;
 }

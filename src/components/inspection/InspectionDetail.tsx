@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Check, FileImage, FileText, MapPin, Phone, StickyNote, User, UserPlus, X } from 'lucide-react';
+import { AlertTriangle, Check, FileImage, FileText, MapPin, Phone, StickyNote, User, UserPlus, X } from 'lucide-react';
 import type { Inspection, LocalInfo } from './types';
 import { api } from '../../lib/api';
-import { STEPS, dateTimeParts, shortDateTime, statusTone, stepIndex, won } from './types';
+import { STEPS, claimLabel, dateTimeParts, shortDateTime, statusTone, stepIndex, won } from './types';
 import AssignDriverModal from './AssignDriverModal';
 import RegistrationModal from './RegistrationModal';
 import PerformanceDocRow from './PerformanceDocRow';
+import ClaimModal from './ClaimModal';
 
 /**
  * 검차 한 건을 펼쳐 보는 서랍.
@@ -34,6 +35,7 @@ export default function InspectionDetail({
   const isAdmin = role === 'ADMIN';
   const [assignOpen, setAssignOpen] = useState(false);
   const [regOpen, setRegOpen] = useState(false);
+  const [claimOpen, setClaimOpen] = useState(false);
   /** 끝났거나 취소된 건은 배정을 바꿀 수 없다 — 저쪽도 막는다 */
   const canAssign = isAdmin && row.status !== 'COMPLETED' && row.status !== 'CANCELLED';
   /*
@@ -42,7 +44,7 @@ export default function InspectionDetail({
     한 번에 받아 온다. 서랍을 열 때마다 두 번 물으면 느린 것이 눈에 보인다.
     실패해도 서랍은 그려져야 한다 — 카비어에서 온 내용이 대부분이다.
   */
-  const [local, setLocal] = useState<LocalInfo>({ documents: [], orderedBy: null });
+  const [local, setLocal] = useState<LocalInfo>({ documents: [], orderedBy: null, claim: null });
   const [localLoading, setLocalLoading] = useState(true);
 
   const loadLocal = useCallback(async () => {
@@ -50,7 +52,7 @@ export default function InspectionDetail({
     try {
       setLocal(await api<LocalInfo>(`/carvior/inspections/${row.id}/local`));
     } catch {
-      setLocal({ documents: [], orderedBy: null });
+      setLocal({ documents: [], orderedBy: null, claim: null });
     } finally {
       setLocalLoading(false);
     }
@@ -250,6 +252,41 @@ export default function InspectionDetail({
               <span className="ml-1 text-[11px] text-slate-400">VAT 포함</span>
             </Row>
           )}
+
+          {/*
+            문제 제기.
+
+            전에는 과진단 얘기가 전화와 단톡방에만 남았다. 같은 평가사에게 같은 일이
+            반복돼도 꺼낼 숫자가 없어서 "저 사람 좀 그런 것 같다" 가 전부였다.
+            여기 적힌 것은 **우리 기록**이지 카비어로 바로 가는 이의제기가 아니다 —
+            그 말을 화면에 안 적으면 아무도 안 쓴다.
+          */}
+          {(local.claim || isAdmin) && (
+            <Row icon={<AlertTriangle size={14} />} label="이 검차, 문제가 있었나요">
+              {local.claim ? (
+                <span className="block">
+                  <b className="text-rose-600">{claimLabel(local.claim.kind)}</b>
+                  <span className="ml-1.5 whitespace-pre-wrap text-slate-600">{local.claim.note}</span>
+                  <span className="mt-0.5 block text-[11px] text-slate-400">
+                    {local.claim.createdBy
+                      ? `${local.claim.createdBy.name}${local.claim.createdBy.position ? ' ' + local.claim.createdBy.position : ''} · `
+                      : ''}
+                    {shortDateTime(local.claim.createdAt)} 적음 · 우리 상사 기록입니다
+                  </span>
+                </span>
+              ) : (
+                <span className="block text-slate-400">아직 적어 두신 것이 없습니다.</span>
+              )}
+              {isAdmin && (
+                <button
+                  onClick={() => setClaimOpen(true)}
+                  className="mt-1.5 inline-flex items-center gap-1 rounded-lg bg-white px-2 py-1 text-[11px] font-bold text-slate-600 ring-1 ring-slate-200 hover:text-rose-600 hover:ring-rose-200"
+                >
+                  {local.claim ? '고쳐 적기' : '문제 적어 두기'}
+                </button>
+              )}
+            </Row>
+          )}
         </div>
 
         <footer className="border-t border-slate-100 px-5 py-4">
@@ -273,6 +310,14 @@ export default function InspectionDetail({
       )}
       {regOpen && (
         <RegistrationModal row={row} onClose={() => setRegOpen(false)} onDone={onChanged} />
+      )}
+      {claimOpen && (
+        <ClaimModal
+          row={row}
+          claim={local.claim ?? null}
+          onClose={() => setClaimOpen(false)}
+          onDone={() => void loadLocal()}
+        />
       )}
     </>
   );

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, Check, Loader2, MapPin, RefreshCw, X } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
-import type { Driver, Inspection } from './types';
+import type { Driver, Inspection, Excluded } from './types';
 import InspectionMap, { type MapPin as Pin } from './InspectionMap';
 
 /**
@@ -28,14 +28,27 @@ export default function AssignDriverModal({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [excluded, setExcluded] = useState<Map<string, Excluded>>(new Map());
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      setRows(await api<Driver[]>(`/carvior/inspections/${row.id}/drivers`));
+      /*
+        빼 둔 평가사도 같이 받는다.
+
+        아예 목록에서 지우면 "왜 저 사람이 안 보이지" 가 남는다 — 흐리게 두고 이유를
+        적어 두면, 푸실 분이 무엇을 푸는지 알고 푼다.
+      */
+      const [list, out] = await Promise.all([
+        api<Driver[]>(`/carvior/inspections/${row.id}/drivers`),
+        api<Excluded[]>('/carvior/excluded-drivers').catch(() => [] as Excluded[]),
+      ]);
+      setRows(list);
+      setExcluded(new Map(out.map(e => [e.driverId, e])));
     } catch (e) {
       setRows([]);
+      setExcluded(new Map());
       setError(e instanceof ApiError ? e.message : '평가사를 불러오지 못했습니다.');
     } finally {
       setLoading(false);
@@ -50,7 +63,7 @@ export default function AssignDriverModal({
       ? [{ id: 'car', lat: row.lat, lng: row.lng, label: row.carNumber, sub: '차가 있는 곳', kind: 'car' as const }]
       : []),
     ...rows
-      .filter(d => d.lat != null && d.lng != null)
+      .filter(d => d.lat != null && d.lng != null && !excluded.has(d.id))
       .map(d => ({
         id: d.id,
         lat: d.lat as number,
@@ -140,13 +153,18 @@ export default function AssignDriverModal({
             <ul className="space-y-2">
               {rows.map(d => {
                 const mine = row.assignedDriverName === d.name;
+                const out = excluded.get(d.id) ?? null;
                 return (
                   <li key={d.id}>
                     <button
                       onClick={() => void assign(d)}
-                      disabled={busy !== null || mine}
+                      disabled={busy !== null || mine || out !== null}
                       className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-3 text-left ring-1 transition-all disabled:opacity-60 ${
-                        mine ? 'bg-indigo-50 ring-indigo-300' : 'bg-white ring-slate-200 hover:ring-indigo-400'
+                        out
+                          ? 'bg-slate-50 ring-slate-200'
+                          : mine
+                            ? 'bg-indigo-50 ring-indigo-300'
+                            : 'bg-white ring-slate-200 hover:ring-indigo-400'
                       }`}
                     >
                       <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-slate-100 text-xs font-bold text-slate-600">
@@ -165,7 +183,15 @@ export default function AssignDriverModal({
                               담당 지역
                             </span>
                           )}
+                          {out && (
+                            <span className="rounded-full bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-600">
+                              빼 둠
+                            </span>
+                          )}
                         </span>
+                        {out && (
+                          <span className="mt-0.5 block truncate text-[11px] text-rose-600">{out.reason}</span>
+                        )}
                         <span className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-400">
                           <MapPin size={11} />
                           {d.km == null ? (
@@ -183,6 +209,8 @@ export default function AssignDriverModal({
                         <Loader2 size={16} className="shrink-0 animate-spin text-indigo-500" />
                       ) : mine ? (
                         <Check size={16} className="shrink-0 text-indigo-600" />
+                      ) : out ? (
+                        <span className="shrink-0 text-[11px] font-semibold text-slate-400">고를 수 없음</span>
                       ) : (
                         <span className="shrink-0 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-[11px] font-bold text-white">
                           배정

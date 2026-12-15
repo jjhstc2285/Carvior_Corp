@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, CalendarClock, CheckCircle2, ChevronRight, FileText, List, Map as MapIcon, Plus, RefreshCw, Search, UserPlus, Clock } from 'lucide-react';
+import { AlertTriangle, CalendarClock, CheckCircle2, ChevronRight, FileText, List, Map as MapIcon, Plus, RefreshCw, Search, UserPlus, Users, Clock } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import InspectionOrderModal from './InspectionOrderModal';
 import InspectionDetail from './InspectionDetail';
 import InspectionMap, { type MapPin } from './InspectionMap';
-import type { Inspection } from './types';
+import DriverRecord from './DriverRecord';
+import type { Claim, Excluded, Inspection, Review } from './types';
 import {
   markSeen,
   readSeen,
@@ -41,6 +42,14 @@ interface Who {
 
 type FilterKey = 'all' | 'today' | 'waiting' | 'open' | 'done' | 'cancelled';
 
+type ViewKey = 'list' | 'map' | 'record';
+
+const VIEWS: { key: ViewKey; label: string; icon: React.ReactNode }[] = [
+  { key: 'list', label: '목록', icon: <List size={13} /> },
+  { key: 'map', label: '지도', icon: <MapIcon size={13} /> },
+  { key: 'record', label: '평가사', icon: <Users size={13} /> },
+];
+
 const FILTERS: { key: FilterKey; label: string }[] = [
   { key: 'all', label: '전체' },
   { key: 'open', label: '진행 중' },
@@ -69,7 +78,16 @@ export default function InspectionModule({ role }: { role: 'EMPLOYEE' | 'ADMIN' 
   const [query, setQuery] = useState('');
   const [picked, setPicked] = useState<Inspection | null>(null);
   const [seen, setSeen] = useState<Set<number>>(() => readSeen());
-  const [asMap, setAsMap] = useState(false);
+  const [view, setView] = useState<ViewKey>('list');
+  /*
+    평가사 기록에 쓰는 것들.
+
+    목록과 따로 받아 온다 — 검차 목록만 보러 온 사람에게 후기 세 번 더 물을 일이 없다.
+    실패해도 빈 배열로 둔다: 후기 API 가 막혀도 성사율은 목록만으로 센다.
+  */
+  const [claims, setClaims] = useState<Claim[]>([]);
+  const [reviews, setReviews] = useState<Review[]>([]);
+  const [excluded, setExcluded] = useState<Excluded[]>([]);
   /*
     어느 발주사 코드로 보고 있는가.
 
@@ -98,7 +116,18 @@ export default function InspectionModule({ role }: { role: 'EMPLOYEE' | 'ADMIN' 
     }
   }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  const loadRecord = useCallback(async () => {
+    const [c, v, e] = await Promise.all([
+      api<Claim[]>('/carvior/claims').catch(() => [] as Claim[]),
+      api<Review[]>('/carvior/reviews').catch(() => [] as Review[]),
+      api<Excluded[]>('/carvior/excluded-drivers').catch(() => [] as Excluded[]),
+    ]);
+    setClaims(c);
+    setReviews(v);
+    setExcluded(e);
+  }, []);
+
+  useEffect(() => { void load(); void loadRecord(); }, [load, loadRecord]);
 
   /*
     목록을 다시 받아 오면 서랍이 보던 건도 새 값으로 바꿔 준다.
@@ -166,7 +195,7 @@ export default function InspectionModule({ role }: { role: 'EMPLOYEE' | 'ADMIN' 
         </div>
         <div className="flex items-center gap-2">
           <button
-            onClick={() => void load()}
+            onClick={() => { void load(); void loadRecord(); }}
             disabled={loading}
             className="flex items-center gap-1 rounded-xl bg-white px-3 py-2 text-xs font-semibold text-slate-500 ring-1 ring-slate-200 hover:ring-indigo-300 disabled:opacity-50"
           >
@@ -238,7 +267,7 @@ export default function InspectionModule({ role }: { role: 'EMPLOYEE' | 'ADMIN' 
       )}
 
       <div className="flex flex-wrap items-center gap-2">
-        <div className="flex flex-wrap gap-1">
+        <div className={`flex flex-wrap gap-1 ${view === 'record' ? 'invisible' : ''}`}>
           {FILTERS.map(f => (
             <button
               key={f.key}
@@ -253,26 +282,21 @@ export default function InspectionModule({ role }: { role: 'EMPLOYEE' | 'ADMIN' 
             </button>
           ))}
         </div>
-        {/* 목록 ↔ 지도. 어디에 몰려 있는지는 표로는 안 보인다. */}
+        {/* 목록 ↔ 지도 ↔ 평가사. 어디에 몰려 있는지도, 누가 어땠는지도 표로는 안 보인다. */}
         <div className="ml-auto flex items-center gap-1 rounded-xl bg-white p-0.5 ring-1 ring-slate-200">
-          <button
-            onClick={() => setAsMap(false)}
-            className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-              asMap ? 'text-slate-500 hover:text-slate-700' : 'bg-indigo-600 text-white'
-            }`}
-          >
-            <List size={13} /> 목록
-          </button>
-          <button
-            onClick={() => setAsMap(true)}
-            className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-              asMap ? 'bg-indigo-600 text-white' : 'text-slate-500 hover:text-slate-700'
-            }`}
-          >
-            <MapIcon size={13} /> 지도
-          </button>
+          {VIEWS.map(v => (
+            <button
+              key={v.key}
+              onClick={() => setView(v.key)}
+              className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                view === v.key ? 'bg-indigo-600 text-white' : 'text-slate-500 hover:text-slate-700'
+              }`}
+            >
+              {v.icon} {v.label}
+            </button>
+          ))}
         </div>
-        <div className="relative">
+        <div className={`relative ${view === 'record' ? 'hidden' : ''}`}>
           <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
           <input
             value={query}
@@ -283,7 +307,16 @@ export default function InspectionModule({ role }: { role: 'EMPLOYEE' | 'ADMIN' 
         </div>
       </div>
 
-      {asMap ? (
+      {view === 'record' ? (
+        <DriverRecord
+          rows={rows}
+          claims={claims}
+          reviews={reviews}
+          excluded={excluded}
+          isAdmin={isAdmin}
+          onChanged={() => void loadRecord()}
+        />
+      ) : view === 'map' ? (
         <InspectionMap
           height={460}
           pins={shown

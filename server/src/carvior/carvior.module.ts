@@ -242,6 +242,21 @@ export interface CarviorInspection {
   cancelledBySelf?: boolean;
 }
 
+/** 고객이 리포트 화면에서 남긴 후기. 우리는 읽기만 한다. */
+export interface CarviorReview {
+  id: number;
+  bookingId: number;
+  driverId: string | null;
+  driverName: string | null;
+  carNumber: string | null;
+  carModel?: string | null;
+  /** 1~5 */
+  rating: number;
+  comment: string | null;
+  photoUrls?: string[] | null;
+  createdAt: string;
+}
+
 /** 이 건에 보낼 수 있는 평가사. 연락처는 저쪽이 안 보낸다. */
 export interface CarviorDriver {
   id: string;
@@ -614,6 +629,19 @@ export class CarviorService {
       c,
     );
     return res.json();
+  }
+
+  /**
+   * 이 상사 건에 달린 고객 후기.
+   *
+   * 후기는 카비어가 이미 받고 있다 — 고객이 리포트 화면에서 별점을 남긴다. 우리는
+   * 읽기만 한다. 상사가 자기 건의 후기를 쓸 수 있으면 평점이 평점이 아니게 된다.
+   */
+  async findReviews(): Promise<CarviorReview[]> {
+    const c = await this.creds();
+    const res = await this.get(`/api/v1/partner-api/${c.partner}/reviews`, c);
+    const body = (await res.json()) as { data?: CarviorReview[] };
+    return body.data ?? [];
   }
 
   /**
@@ -1003,7 +1031,7 @@ export class CarviorController {
   @Get('inspections/:id/local')
   async local(@Param('id') id: string) {
     const bookingId = Number(id);
-    const [documents, order] = await Promise.all([
+    const [documents, order, claim] = await Promise.all([
       this.prisma.inspectionDocument.findMany({
         where: { bookingId },
         orderBy: { createdAt: 'desc' },
@@ -1013,8 +1041,13 @@ export class CarviorController {
         where: { bookingId },
         include: { orderedBy: { select: { id: true, name: true, position: true, department: true } } },
       }),
+      /* 이 건에 적어 둔 문제 제기. 서랍에서 바로 고쳐 적거나 지울 수 있어야 한다. */
+      this.prisma.inspectionClaim.findUnique({
+        where: { bookingId },
+        include: { createdBy: { select: { name: true, position: true } } },
+      }),
     ]);
-    return { documents, orderedBy: order?.orderedBy ?? null };
+    return { documents, orderedBy: order?.orderedBy ?? null, claim: claim ?? null };
   }
 
   /** 성능점검기록부 올리기 — 관리자만. 같은 건에 다시 올리면 바뀐다. */
@@ -1066,6 +1099,113 @@ export class CarviorController {
     if (!row) return { ok: true };
     await this.prisma.inspectionDocument.delete({ where: { id: row.id } });
     await this.storage.remove(row.url).catch(() => undefined);
+    return { ok: true };
+  }
+
+  /* ── 평가사 기록 ───────────────────────────────────────────────────────────
+     고객 후기는 카비어 것을 읽어 오고, 과진단·오진단 같은 문제 제기는 우리가 적는다.
+     둘을 평가사별로 묶어서 "이 사람에게 몇 건 맡겼고, 몇 건이 끝났고, 몇 번 문제가
+     있었나" 를 숫자로 본다.
+     ──────────────────────────────────────────────────────────────────────── */
+
+  /** 우리 건에 달린 고객 후기 — 전 직원이 본다. */
+  @Get('reviews')
+  reviews() {
+    return this.carvior.findReviews();
+  }
+
+  /** 우리가 적어 둔 문제 제기 — 전 직원이 본다. 숨기면 같은 일이 반복된다. */
+  @Get('claims')
+  claims() {
+    return this.prisma.inspectionClaim.findMany({
+      orderBy: { createdAt: 'desc' },
+      include: { createdBy: { select: { name: true, position: true } } },
+    });
+  }
+
+  /**
+   * 문제 제기 적기 — 관리자만. 한 건에 한 장만 둔다(다시 적으면 덮어쓴다).
+   *
+   * ⚠ 이건 **우리 기록**이지 카비어에 올리는 이의제기가 아니다. 바로 올라가면 적는
+   *   사람이 조심하게 되어 솔직한 기록이 안 남는다. 모아서 상사가 판단한 뒤 말한다.
+   */
+  @Roles(Role.ADMIN)
+  @Post('inspections/:id/claim')
+  async addClaim(
+    @Param('id') id: string,
+    @Body() body: { kind?: string; note?: string; carNumber?: string; driverId?: string; driverName?: string },
+    @CurrentUser() user: AuthUser,
+  ) {
+    const bookingId = Number(id);
+    if (!Number.isFinite(bookingId)) throw new BadRequestException('접수 번호가 올바르지 않습니다.');
+    const kind = (body?.kind ?? '').trim();
+    const note = (body?.note ?? '').trim();
+    if (!kind) throw new BadRequestException('어떤 문제인지 골라 주세요.');
+    if (!note) throw new BadRequestException('무슨 일이 있었는지 한 줄만 적어 주세요.');
+
+    const data = {
+      carNumber: (body?.carNumber ?? '').trim().slice(0, 20),
+      driverId: (body?.driverId ?? '').trim().slice(0, 40) || null,
+      driverName: (body?.driverName ?? '').trim().slice(0, 40) || null,
+      kind: kind.slice(0, 20),
+      note: note.slice(0, 2000),
+      createdById: user.id,
+    };
+    return this.prisma.inspectionClaim.upsert({
+      where: { bookingId },
+      create: { bookingId, ...data },
+      update: data,
+    });
+  }
+
+  /** 잘못 적은 것 지우기 — 관리자만. */
+  @Roles(Role.ADMIN)
+  @Delete('inspections/:id/claim')
+  async removeClaim(@Param('id') id: string) {
+    await this.prisma.inspectionClaim.deleteMany({ where: { bookingId: Number(id) } });
+    return { ok: true };
+  }
+
+  /** 우리 건에서 빼 둔 평가사 — 전 직원이 본다(왜 그 사람이 안 보이는지 알아야 한다). */
+  @Get('excluded-drivers')
+  excluded() {
+    return this.prisma.excludedDriver.findMany({
+      orderBy: { createdAt: 'desc' },
+      include: { createdBy: { select: { name: true } } },
+    });
+  }
+
+  /**
+   * 평가사 빼 두기 — 관리자만.
+   *
+   * ⚠ 자르는 게 아니라 **우리 화면에서 고를 수 없게** 하는 것이다. 평가사를 자르는 건
+   *   카비어가 할 일이지 상사 한 곳이 할 일이 아니다. 그리고 지금은 상사가 직접
+   *   배정할 때만 걸린다 — 카비어 자동배정은 이 목록을 모른다.
+   */
+  @Roles(Role.ADMIN)
+  @Post('excluded-drivers')
+  async exclude(
+    @Body() body: { driverId?: string; driverName?: string; reason?: string },
+    @CurrentUser() user: AuthUser,
+  ) {
+    const driverId = (body?.driverId ?? '').trim();
+    const driverName = (body?.driverName ?? '').trim();
+    const reason = (body?.reason ?? '').trim();
+    if (!driverId || !driverName) throw new BadRequestException('평가사를 골라 주세요.');
+    if (!reason) throw new BadRequestException('왜 빼시는지 한 줄만 적어 주세요 — 나중에 푸실 때 근거가 됩니다.');
+    const data = { driverName: driverName.slice(0, 40), reason: reason.slice(0, 1000), createdById: user.id };
+    return this.prisma.excludedDriver.upsert({
+      where: { driverId },
+      create: { driverId: driverId.slice(0, 40), ...data },
+      update: data,
+    });
+  }
+
+  /** 다시 받기 — 관리자만. */
+  @Roles(Role.ADMIN)
+  @Delete('excluded-drivers/:driverId')
+  async unexclude(@Param('driverId') driverId: string) {
+    await this.prisma.excludedDriver.deleteMany({ where: { driverId } });
     return { ok: true };
   }
 }
