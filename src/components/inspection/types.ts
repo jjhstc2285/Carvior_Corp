@@ -53,6 +53,9 @@ export interface Driver {
   /** 위치가 최근 것인지 — 오래된 위치로 거리를 믿으면 안 된다 */
   locationFresh: boolean;
   regionMatch: boolean;
+  /** 지도에 찍을 위치. 위치가 오래된 사람은 저쪽이 아예 null 로 보낸다 */
+  lat?: number | null;
+  lng?: number | null;
 }
 
 /** 진행 단계 — 가로 네 칸으로 그린다. 취소는 단계가 아니라 끝이라서 여기 없다. */

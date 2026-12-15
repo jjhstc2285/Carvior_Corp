@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { AlertTriangle, Check, Loader2, MapPin, RefreshCw, X } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import type { Driver, Inspection } from './types';
+import InspectionMap, { type MapPin as Pin } from './InspectionMap';
 
 /**
  * 평가사 배정.
@@ -42,6 +43,23 @@ export default function AssignDriverModal({
   }, [row.id]);
 
   useEffect(() => { void load(); }, [load]);
+
+  /* 차 한 개 + 위치를 아는 평가사들. 위치가 오래된 사람은 저쪽이 null 로 보내 빠진다. */
+  const pins: Pin[] = [
+    ...(row.lat != null && row.lng != null
+      ? [{ id: 'car', lat: row.lat, lng: row.lng, label: row.carNumber, sub: '차가 있는 곳', kind: 'car' as const }]
+      : []),
+    ...rows
+      .filter(d => d.lat != null && d.lng != null)
+      .map(d => ({
+        id: d.id,
+        lat: d.lat as number,
+        lng: d.lng as number,
+        label: d.name,
+        sub: d.km == null ? undefined : `약 ${d.km}km`,
+        kind: 'driver' as const,
+      })),
+  ];
 
   const assign = async (d: Driver) => {
     setBusy(d.id);
@@ -87,6 +105,16 @@ export default function AssignDriverModal({
         </header>
 
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+          {/*
+            어디서 누가 오는지. 거리 숫자만으로는 "30km"가 가까운지 먼지 감이 안 온다 —
+            강을 건너야 하는 30km 와 같은 동네 30km 는 다른 일이다.
+          */}
+          {pins.length > 1 && (
+            <div className="mb-4">
+              <InspectionMap pins={pins} height={200} />
+            </div>
+          )}
+
           {error && (
             <p className="mb-3 flex items-start gap-1.5 rounded-xl bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
               <AlertTriangle size={13} className="mt-px shrink-0" />{error}

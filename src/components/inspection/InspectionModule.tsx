@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, CalendarClock, CheckCircle2, FileText, Plus, RefreshCw, Search, Clock } from 'lucide-react';
+import { AlertTriangle, CalendarClock, CheckCircle2, FileText, List, Map as MapIcon, Plus, RefreshCw, Search, Clock } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import InspectionOrderModal from './InspectionOrderModal';
 import InspectionDetail from './InspectionDetail';
+import InspectionMap, { type MapPin } from './InspectionMap';
 import type { Inspection } from './types';
 import {
   markSeen,
@@ -60,6 +61,7 @@ export default function InspectionModule({ role }: { role: 'EMPLOYEE' | 'ADMIN' 
   const [query, setQuery] = useState('');
   const [picked, setPicked] = useState<Inspection | null>(null);
   const [seen, setSeen] = useState<Set<number>>(() => readSeen());
+  const [asMap, setAsMap] = useState(false);
 
   const today = todayKey();
 
@@ -215,7 +217,26 @@ export default function InspectionModule({ role }: { role: 'EMPLOYEE' | 'ADMIN' 
             </button>
           ))}
         </div>
-        <div className="relative ml-auto">
+        {/* 목록 ↔ 지도. 어디에 몰려 있는지는 표로는 안 보인다. */}
+        <div className="ml-auto flex items-center gap-1 rounded-xl bg-white p-0.5 ring-1 ring-slate-200">
+          <button
+            onClick={() => setAsMap(false)}
+            className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+              asMap ? 'text-slate-500 hover:text-slate-700' : 'bg-indigo-600 text-white'
+            }`}
+          >
+            <List size={13} /> 목록
+          </button>
+          <button
+            onClick={() => setAsMap(true)}
+            className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+              asMap ? 'bg-indigo-600 text-white' : 'text-slate-500 hover:text-slate-700'
+            }`}
+          >
+            <MapIcon size={13} /> 지도
+          </button>
+        </div>
+        <div className="relative">
           <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
           <input
             value={query}
@@ -226,14 +247,32 @@ export default function InspectionModule({ role }: { role: 'EMPLOYEE' | 'ADMIN' 
         </div>
       </div>
 
-      <InspectionTable
-        rows={shown}
-        total={rows.length}
-        loading={loading}
-        seen={seen}
-        onPick={setPicked}
-        onOpenReport={openReport}
-      />
+      {asMap ? (
+        <InspectionMap
+          height={460}
+          pins={shown
+            .filter(r => r.lat != null && r.lng != null)
+            .map<MapPin>(r => ({
+              id: String(r.id),
+              lat: r.lat as number,
+              lng: r.lng as number,
+              label: r.carNumber,
+              sub: r.assignedDriverName ?? r.statusLabel,
+              kind: 'car',
+              // 핀을 누르면 그 건 서랍이 열린다 — 지도에서 보고 바로 손을 쓸 수 있어야 한다
+              onClick: () => setPicked(r),
+            }))}
+        />
+      ) : (
+        <InspectionTable
+          rows={shown}
+          total={rows.length}
+          loading={loading}
+          seen={seen}
+          onPick={setPicked}
+          onOpenReport={openReport}
+        />
+      )}
 
       {picked && (
         <InspectionDetail
