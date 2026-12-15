@@ -106,6 +106,16 @@ export default function InspectionOrderModal({ seed, onClose, onOrdered }: Props
   const [manualAddress, setManualAddress] = useState(false);
   const [slots, setSlots] = useState<SlotsResponse | null>(null);
   const [slotsLoading, setSlotsLoading] = useState(false);
+  /*
+    시간을 직접 적는 길.
+
+    추천 칸만 고르게 두면 **막다른 골목**이 생긴다 — 연동이 아직 안 열렸거나, 주소가
+    낯설거나, 저쪽이 잠깐 안 될 때 시간 칸이 통째로 비고, 그러면 접수 자체를 못 한다.
+    급한 건은 그대로 전화로 넘어간다. 접수는 언제나 되어야 하고, 추천은 거들 뿐이다.
+
+    대신 직접 적은 시간은 "그 시간에 갈 사람이 있다"는 보장이 없으므로 그 말을 적어 둔다.
+  */
+  const [freeTime, setFreeTime] = useState(false);
   const [duplicate, setDuplicate] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -165,7 +175,7 @@ export default function InspectionOrderModal({ seed, onClose, onOrdered }: Props
   }, [address, date, loadSlots]);
 
   // 주소나 날짜가 바뀌면 고른 시간은 더 이상 유효하지 않다 — 비워서 다시 고르게 한다
-  useEffect(() => setTime(''), [address, date]);
+  useEffect(() => { setTime(''); setFreeTime(false); }, [address, date]);
 
   const submit = async () => {
     const missing = [
@@ -353,18 +363,44 @@ export default function InspectionOrderModal({ seed, onClose, onOrdered }: Props
           <div>
             <div className="flex items-end justify-between">
               <label className={LABEL}>시간 *</label>
-              {!!slots?.activeDrivers?.length && (
-                <span className="flex items-center gap-1 text-[11px] font-semibold text-emerald-600">
-                  <Users size={12} />이 지역 평가사 {slots.activeDrivers.length}명 활동 중
-                </span>
-              )}
+              <span className="flex items-center gap-2">
+                {!!slots?.activeDrivers?.length && !freeTime && (
+                  <span className="flex items-center gap-1 text-[11px] font-semibold text-emerald-600">
+                    <Users size={12} />이 지역 평가사 {slots.activeDrivers.length}명 활동 중
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => { setFreeTime(v => !v); setTime(''); }}
+                  className="text-[11px] font-semibold text-indigo-600 hover:underline"
+                >
+                  {freeTime ? '추천 시간에서 고르기' : '시간 직접 적기'}
+                </button>
+              </span>
             </div>
-            {address.trim().length < 4 ? (
+            {freeTime ? (
+              <div className="mt-1.5">
+                <input
+                  type="time"
+                  value={time}
+                  onChange={e => setTime(e.target.value)}
+                  step={1800}
+                  className={FIELD}
+                />
+                <p className="mt-1 flex items-start gap-1.5 rounded-lg bg-amber-50 px-2.5 py-2 text-[11px] font-medium text-amber-800">
+                  <AlertTriangle size={13} className="mt-px shrink-0" />
+                  직접 적으신 시간입니다 — 그 시간에 갈 수 있는 평가사가 없으면 배정이
+                  늦어지거나 카비어가 다른 시간을 여쭐 수 있습니다.
+                </p>
+              </div>
+            ) : address.trim().length < 4 ? (
               <p className="mt-1 text-[11px] text-slate-400">주소를 먼저 골라 주세요.</p>
             ) : slotsLoading ? (
               <p className="mt-1 text-[11px] text-slate-400">갈 수 있는 시간을 확인하는 중…</p>
             ) : !slots ? (
-              <p className="mt-1 text-[11px] text-slate-400">시간을 확인하지 못했습니다. 주소를 다시 확인해 주세요.</p>
+              <p className="mt-1 text-[11px] text-slate-400">
+                시간을 확인하지 못했습니다. 주소를 다시 확인하시거나, 위 <b className="text-indigo-600">시간 직접 적기</b>로 넣어 주세요.
+              </p>
             ) : !slots.regionCovered ? (
               <p className="mt-1 flex items-start gap-1.5 rounded-lg bg-red-50 px-2.5 py-2 text-[11px] font-medium text-red-600">
                 <AlertTriangle size={13} className="mt-px shrink-0" />
@@ -373,7 +409,8 @@ export default function InspectionOrderModal({ seed, onClose, onOrdered }: Props
             ) : openSlots.length === 0 ? (
               <p className="mt-1 flex items-start gap-1.5 rounded-lg bg-amber-50 px-2.5 py-2 text-[11px] font-medium text-amber-800">
                 <AlertTriangle size={13} className="mt-px shrink-0" />
-                그 날은 갈 수 있는 평가사가 없습니다. 위에서 다른 날짜를 골라 주세요.
+                그 날은 갈 수 있는 평가사가 없습니다. 다른 날짜를 골라 주시거나,
+                꼭 이 날이어야 하면 <b>시간 직접 적기</b>로 넣어 주세요 — 배정은 늦어질 수 있습니다.
               </p>
             ) : (
               <div className="mt-1.5 space-y-2">
