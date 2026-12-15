@@ -270,6 +270,43 @@ export class CarviorService {
     this.lookupKey = config.get<string>('CARVIOR_LOOKUP_KEY', '').trim();
   }
 
+  /**
+   * 발주사 패널(카비어 대시보드) 입장표를 받아 온다.
+   *
+   * 상사마다 carvior 에 발주사 계정이 하나씩 있고, 그 계정의 눈으로 대시보드를
+   * 열어 주는 것이 목적이다. 상사 코드는 **여기서 읽는다** — 브라우저가 보낸 값을
+   * 넘기면 아무 상사나 적어 넣고 남의 패널을 열 수 있다.
+   *
+   * 표는 90초짜리다. 길게 두면 주소에 실려 돌아다니는 동안 살아 있게 된다.
+   */
+  async panelTicket(): Promise<{ ok: boolean; token?: string; reason?: string; baseUrl: string }> {
+    // 연동이 안 열린 상사면 여기서 503 이 난다 — 노란 배너와 같은 이유다.
+    const c = await this.creds();
+
+    if (!this.lookupKey) {
+      this.logger.warn('CARVIOR_LOOKUP_KEY 가 없습니다 — 발주사 패널을 열 수 없습니다.');
+      return { ok: false, reason: 'no-lookup-key', baseUrl: this.baseUrl };
+    }
+
+    try {
+      const res = await fetch(`${this.baseUrl}/api/v1/internal/biz/panel-ticket`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-internal-key': this.lookupKey },
+        body: JSON.stringify({ company: c.partner }),
+      });
+      if (!res.ok) return { ok: false, reason: `carvior-${res.status}`, baseUrl: this.baseUrl };
+
+      const data = (await res.json()) as { ok?: boolean; token?: string; reason?: string };
+      if (!data?.ok || !data.token) {
+        return { ok: false, reason: data?.reason ?? 'unknown', baseUrl: this.baseUrl };
+      }
+      return { ok: true, token: data.token, baseUrl: this.baseUrl };
+    } catch (e) {
+      this.logger.warn(`발주사 패널 표를 받지 못했습니다: ${(e as Error)?.message}`);
+      return { ok: false, reason: 'network', baseUrl: this.baseUrl };
+    }
+  }
+
   /** .env 에 열쇠가 있는지 — 상사 줄에 열쇠가 없을 때 기댈 곳이 있는가. */
   get enabled(): boolean {
     return Boolean(this.clientId && this.clientSecret);
@@ -690,6 +727,18 @@ export class CarviorController {
    * 누르게 하면 월말에 청구액을 보고 놀라게 된다. 직원이 필요하다고 하면 관리자가
    * 눌러주는 흐름으로 시작하고, 쓰다 보고 풀지 결정한다(푸는 건 쉽고 조이는 건 어렵다).
    */
+  /**
+   * 발주사 패널 입장표.
+   *
+   * 관리자만이다 — 패널에서는 배정을 바꾸고 차주 연락처까지 보인다. 직원에게
+   * 열어 줄 이유가 생기면 그때 풀면 된다(푸는 건 쉽고 조이는 건 어렵다).
+   */
+  @Roles(Role.ADMIN)
+  @Get('panel-ticket')
+  panelTicket() {
+    return this.carvior.panelTicket();
+  }
+
   @Roles(Role.ADMIN)
   @Post('inspection-request')
   async requestInspection(@Body() body: InspectionOrder, @CurrentUser() user: AuthUser) {
