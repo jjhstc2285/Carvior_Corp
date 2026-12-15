@@ -2478,8 +2478,16 @@ model Notice {
   /// 위에 고정 — 늘 봐야 하는 글이 아래로 밀리면 아무도 안 본다
   pinned   Boolean @default(false)
 
-  authorId String
-  author   Employee @relation(fields: [authorId], references: [id])
+  /// 카비어가 심어 둔 글. 상사에서 고치거나 지울 수 없다.
+  ///
+  /// 제품을 쓰는 데 꼭 알아야 하는 안내(검차를 어디서 부르는지 같은)는 상사 관리자가
+  /// 실수로 지우면 새로 온 직원이 그 길을 영영 모른다. 지우는 길만 막고, 쌓이는
+  /// 자리는 공지사항 그대로 쓴다 — 따로 만들면 아무도 안 보는 자리가 하나 더 생긴다.
+  locked   Boolean @default(false)
+
+  /// 카비어가 심은 글에는 쓴 사람이 없다 — 그때 상사 직원 아무나를 적으면 거짓말이 된다
+  authorId String?
+  author   Employee? @relation(fields: [authorId], references: [id])
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

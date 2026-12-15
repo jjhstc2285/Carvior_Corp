@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import dayjs from 'dayjs';
-import { Megaphone, Pencil, Pin, Plus, Trash2, X } from 'lucide-react';
+import { Lock, Megaphone, Pencil, Pin, Plus, Trash2, X } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import { alertError, confirmDanger } from '../../lib/alert';
 import type { Role } from '../../types';
@@ -24,6 +24,8 @@ export interface Notice {
   title: string;
   body: string;
   pinned: boolean;
+  /** 카비어가 심어 둔 글 — 상사에서 고치거나 지울 수 없다 */
+  locked?: boolean;
   createdAt: string;
   author?: { id: string; name: string; position: string } | null;
 }
@@ -131,8 +133,15 @@ export default function NoticeModule({ role }: { role: Role }) {
                 </span>
                 <span className="min-w-0 flex-1 truncate text-sm font-medium text-slate-800">{n.title}</span>
                 <span className="hidden shrink-0 text-xs text-slate-400 sm:block">
-                  {n.author?.name}
-                  {n.author?.position ? ` ${n.author.position}` : ''}
+                  {n.locked ? (
+                    /* 카비어가 심은 글에는 쓴 사람이 없다 — 빈칸으로 두면 누가 올린 건지 모른다 */
+                    <span className="font-semibold text-indigo-500">카비어</span>
+                  ) : (
+                    <>
+                      {n.author?.name}
+                      {n.author?.position ? ` ${n.author.position}` : ''}
+                    </>
+                  )}
                 </span>
                 <span className="shrink-0 text-xs text-slate-400">{dayjs(n.createdAt).format('YYYY.MM.DD')}</span>
               </button>
@@ -207,9 +216,19 @@ export function NoticeView({
             <X size={18} />
           </button>
         </div>
-        <p className="mb-4 text-xs text-slate-400">
-          {notice.author?.name}
-          {notice.author?.position ? ` ${notice.author.position}` : ''} · {dayjs(notice.createdAt).format('YYYY.MM.DD HH:mm')}
+        <p className="mb-4 flex items-center gap-1 text-xs text-slate-400">
+          {notice.locked ? (
+            <>
+              <Lock size={11} className="text-indigo-400" />
+              <span className="font-semibold text-indigo-500">카비어</span>
+            </>
+          ) : (
+            <span>
+              {notice.author?.name}
+              {notice.author?.position ? ` ${notice.author.position}` : ''}
+            </span>
+          )}
+          <span>· {dayjs(notice.createdAt).format('YYYY.MM.DD HH:mm')}</span>
         </p>
         {/*
           적은 꾸밈 그대로 그린다. 한 번 걸러서 그린다 — 관리자만 적지만 어디선가 복사해
@@ -227,7 +246,19 @@ export function NoticeView({
           <p className="text-sm text-slate-400">내용이 없습니다.</p>
         )}
 
-        {canWrite && (
+        {/*
+          잠긴 글에는 단추를 아예 안 보여준다.
+
+          눌러 보고 나서 "지울 수 없습니다"를 듣게 하면, 누를 때마다 같은 걸 또 누른다.
+          서버도 막고 있지만(assertNotLocked) 그건 마지막 자물쇠지 안내가 아니다.
+        */}
+        {canWrite && notice.locked && (
+          <p className="mt-5 flex items-center gap-1.5 border-t border-slate-100 pt-4 text-xs text-slate-400">
+            <Lock size={12} className="shrink-0" />
+            카비어가 올린 공지라 고치거나 지울 수 없습니다.
+          </p>
+        )}
+        {canWrite && !notice.locked && (
           <div className="mt-5 flex justify-end gap-2 border-t border-slate-100 pt-4">
             <button
               onClick={onRemove}

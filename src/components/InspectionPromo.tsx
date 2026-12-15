@@ -8,8 +8,14 @@ interface UnionFree {
   remaining: number;
 }
 
-/** 하루 동안 다시 안 띄우려고 눌린 시각을 적어 둔다. */
-const DISMISS_KEY = 'carvior-biz:inspection-promo-dismissed-at';
+/**
+ * 일주일 동안 다시 안 띄우려고 눌린 시각을 적어 둔다.
+ *
+ * 열쇠 이름을 바꿨다. 전에 "오늘 하루"로 눌러 둔 분이 그대로 일주일로 늘어나면,
+ * 본 적 없는 안내가 일주일 동안 안 뜬다 — 한 번은 새로 보여 드리고 거기서부터 센다.
+ */
+const DISMISS_KEY = 'carvior-biz:inspection-promo-hidden-until-week';
+const HIDE_DAYS = 7;
 
 /** 검차 신청은 카비어 본사이트에서 받는다 — 비즈에는 접수 화면이 없다. */
 // 조합은 전부 딜러다 — 구매동행(/inspection)이 아니라 딜러 전용 출장검차로 보낸다.
@@ -32,7 +38,7 @@ export default function InspectionPromo() {
 
   useEffect(() => {
     const stored = localStorage.getItem(DISMISS_KEY);
-    if (stored && (Date.now() - Number(stored)) / 86_400_000 < 1) return;
+    if (stored && (Date.now() - Number(stored)) / 86_400_000 < HIDE_DAYS) return;
     setVisible(true);
   }, []);
 
@@ -43,7 +49,7 @@ export default function InspectionPromo() {
       .catch(() => setFree(null));
   }, [visible]);
 
-  const dismissForDay = () => {
+  const dismissForWeek = () => {
     localStorage.setItem(DISMISS_KEY, String(Date.now()));
     setVisible(false);
   };
@@ -55,7 +61,14 @@ export default function InspectionPromo() {
   const freeOpen = !free || free.remaining > 0;
 
   return (
-    <div className="fixed bottom-4 left-1/2 z-40 w-[min(20rem,calc(100vw-2rem))] -translate-x-1/2 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl sm:left-auto sm:right-5 sm:bottom-5 sm:translate-x-0">
+    /*
+      자리 — 왼쪽 위.
+
+      좁은 화면에서는 왼쪽 메뉴가 접히고 가로가 모자라서, 위쪽에 가로로 꽉 채워 둔다.
+      넓은 화면에서는 메뉴(14rem) 오른쪽, 머리띠 아래에 붙인다 — 메뉴를 덮으면 지금
+      어느 화면인지가 가려진다.
+    */
+    <div className="fixed left-4 right-4 top-4 z-40 mx-auto w-auto max-w-[20rem] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl md:left-[15rem] md:right-auto md:top-[4.5rem] md:mx-0 md:w-[20rem]">
       <div className="flex items-center gap-3 bg-gradient-to-r from-violet-600 to-indigo-600 px-4 py-3">
         <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/20">
           <Search className="h-4 w-4 text-white" />
@@ -115,10 +128,10 @@ export default function InspectionPromo() {
       </div>
 
       <button
-        onClick={dismissForDay}
+        onClick={dismissForWeek}
         className="w-full border-t border-slate-100 py-2.5 text-xs font-bold text-slate-400 transition-colors hover:text-slate-600"
       >
-        오늘 하루 보지 않기
+        일주일 동안 보지 않기
       </button>
     </div>
   );
