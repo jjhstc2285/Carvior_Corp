@@ -12,7 +12,7 @@ import {
 } from '../../lib/inspectionCheck';
 import { digitsOnly } from '../../lib/money';
 import { useAuth } from '../../authStore';
-import InspectionOrderModal from './InspectionOrderModal';
+import InspectionOrderModal from '../inspection/InspectionOrderModal';
 import type { PurchaseIntake } from '../../types';
 
 /**
@@ -253,7 +253,12 @@ export default function IntakeCheckBar({ item, onPatch, onReload }: Props) {
 
       {orderOpen && (
         <InspectionOrderModal
-          item={item}
+          seed={{
+            carNumber: item.vehicleNumber,
+            carModel: item.vehicleName,
+            carOwner: item.customerName,
+            customerContact: item.customerPhone,
+          }}
           onClose={() => setOrderOpen(false)}
           onOrdered={() => onReload?.()}
         />

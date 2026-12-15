@@ -19,6 +19,7 @@ import {
   NotebookPen,
   ParkingSquare,
   ReceiptText,
+  ScanSearch,
   Search,
   Activity,
   ShoppingCart,
@@ -105,6 +106,8 @@ const NAV_GROUPS: {
     icon: Car,
     items: [
       { key: 'vehicle', label: '차량 관리', icon: Car },
+      // 카비어 평가사에게 맡긴 검차 — 맡기는 것과 진행 상태를 한자리에서 본다
+      { key: 'inspection', label: '검차 관리', icon: ScanSearch },
       { key: 'parking', label: '주차장 관리', icon: ParkingSquare },
       { key: 'property', label: '부동산 정보', icon: Home },
       { key: 'cleaning', label: '청소 관리', icon: Sparkles },

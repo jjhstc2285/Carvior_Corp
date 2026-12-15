@@ -16,6 +16,7 @@ export const ALL_MODULES = [
   'settlement',
   'parking',
   'vehicle',
+  'inspection',
   'ad',
   'purchaseIntake',
   'stockFinance',
@@ -49,6 +50,16 @@ export const V1_MODULES = [
   'consultation',
   'chat',
   'vehicle',
+  /*
+    검차는 v1 에 넣는다 — 상사는 전부 딜러고, 딜러가 이 제품에서 바라는 건
+    결국 차를 대신 봐 주는 것이다. 무료로 주는 관리 기능과 달리 여기는
+    돈이 들어오는 자리이기도 하다.
+
+    아직 발주사 계정이 없는 상사는 메뉴는 보이되 현황이
+    "카비어 검차 연동이 열려 있지 않습니다" 로 막힌다 — 비어 보이는 것보다
+    무엇을 요청하면 되는지 적혀 있는 편이 낫다.
+  */
+  'inspection',
 ] as const;
 
 export const V1_MODULES_CSV = V1_MODULES.join(',');

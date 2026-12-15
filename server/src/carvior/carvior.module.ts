@@ -16,6 +16,9 @@ import { Role } from '@prisma/client';
 import { Public } from '../auth/public.decorator';
 import { Roles } from '../auth/roles.decorator';
 import { CurrentUser, type AuthUser } from '../auth/current-user.decorator';
+import { ControlPrismaService } from '../prisma/control-prisma.service';
+import { TenantClientRegistry } from '../tenants/tenant-client.registry';
+import { currentTenantId } from '../tenants/tenant-context';
 
 /**
  * 카비어(carvior.store) 파트너 API 연동.
@@ -248,7 +251,11 @@ export class CarviorService {
   private token: string | null = null;
   private tokenExpiresAt = 0;
 
-  constructor(config: ConfigService) {
+  constructor(
+    config: ConfigService,
+    private readonly control: ControlPrismaService,
+    private readonly tenants: TenantClientRegistry,
+  ) {
     this.baseUrl = config.get<string>('CARVIOR_BASE_URL', 'https://carvior.store');
     this.partner = config.get<string>('CARVIOR_PARTNER', 'anyone-motors');
     this.clientId = config.get<string>('CARVIOR_CLIENT_ID', '');
@@ -259,6 +266,43 @@ export class CarviorService {
   /** 열쇠가 없으면 기능만 꺼둔다 — 없다고 서버가 안 뜨면 무관한 기능까지 같이 죽는다. */
   get enabled(): boolean {
     return Boolean(this.clientId && this.clientSecret);
+  }
+
+  /**
+   * 지금 요청한 상사가 .env 의 파트너 계정 주인이 맞는지.
+   *
+   * ⚠ 이게 없으면 그대로 남의 자료다. CARVIOR_PARTNER·CLIENT_ID 는 .env 에 **한 벌뿐**인데
+   *   제품은 상사별이다. 2번 상사가 검차 현황을 열면 애니원이 맡긴 차가 그대로 보이고,
+   *   검차를 맡기면 애니원 발주사 코드로 접수돼 진단비가 애니원에 청구된다.
+   *
+   * 상사가 하나뿐이면 샐 곳이 없으므로 그냥 통과시킨다 — 애니원의 code 가 혹시
+   * CARVIOR_PARTNER 와 글자가 다르더라도 지금 돌아가는 매입 관리를 끊지 않기 위해서다.
+   * 상사가 둘이 되는 순간부터 글자가 정확히 같아야 한다.
+   *
+   * 제대로 고치려면 파트너 clientId/secret 을 Tenant 마다 들고 상사별로 토큰을 받아야
+   * 한다. 그 전까지는 막는 쪽이 맞다.
+   */
+  private async assertTenantIsPartner(): Promise<void> {
+    if (this.tenants.singleTenant()) return;
+
+    const tenantId = currentTenantId();
+    if (tenantId == null) {
+      throw new ServiceUnavailableException('상사를 확인하지 못했습니다. 다시 로그인해 주세요.');
+    }
+
+    const tenant = await this.control.tenant.findUnique({
+      where: { id: tenantId },
+      select: { code: true, name: true },
+    });
+    if (tenant?.code === this.partner) return;
+
+    this.logger.warn(
+      `카비어 검차 연동 거절 — 상사 ${tenant?.code ?? tenantId} 가 파트너(${this.partner}) 와 다릅니다.`,
+    );
+    throw new ServiceUnavailableException(
+      `${tenant?.name ?? '이 상사'}는 아직 카비어 검차 연동이 열려 있지 않습니다. ` +
+        '카비어 담당자에게 발주사 계정 개설을 요청해 주세요.',
+    );
   }
 
   /**
@@ -327,6 +371,8 @@ export class CarviorService {
       );
     }
 
+    await this.assertTenantIsPartner();
+
     // 토큰이 만료 직전이면 미리 새로 받는다. 401을 받고 나서 재시도하면 그만큼 느려진다.
     const res = await this.get(`/api/v1/partner-api/${this.partner}/completed-contracts`);
     const body = (await res.json()) as { data?: CarviorContract[] };
@@ -360,6 +406,7 @@ export class CarviorService {
    */
   async requestInspection(order: InspectionOrder): Promise<InspectionOrderResult> {
     this.assertEnabled();
+    await this.assertTenantIsPartner();
     const res = await this.send('POST', `/api/v1/partner-api/${this.partner}/inspection-request`, order);
     return (await res.json()) as InspectionOrderResult;
   }
@@ -367,6 +414,7 @@ export class CarviorService {
   /** 맡긴 검차들의 진행 상태. 리포트가 올라오면 reportUrl이 같이 온다. */
   async findInspections(limit = 100): Promise<CarviorInspection[]> {
     this.assertEnabled();
+    await this.assertTenantIsPartner();
     const res = await this.get(
       `/api/v1/partner-api/${this.partner}/inspections?limit=${encodeURIComponent(String(limit))}`,
     );

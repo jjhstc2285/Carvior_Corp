@@ -4,7 +4,6 @@ import { api, ApiError } from '../../lib/api';
 import { alertSuccess } from '../../lib/alert';
 import { useEscClose } from '../../lib/useEscClose';
 import { digitsOnly } from '../../lib/money';
-import type { PurchaseIntake } from '../../types';
 
 /**
  * 카비어 평가사에게 검차를 맡긴다.
@@ -38,8 +37,21 @@ interface OrderResult {
   needsPartnerSetup: boolean;
 }
 
+/**
+ * 미리 채워 둘 값.
+ *
+ * 매입 관리에서 열면 그 차의 값이 들어온다(차량번호는 고정 — 그 차를 맡기는 자리니까).
+ * 검차 관리에서 바로 열면 비어 있고, 차량번호부터 직접 적는다.
+ */
+export interface InspectionOrderSeed {
+  carNumber?: string | null;
+  carModel?: string | null;
+  carOwner?: string | null;
+  customerContact?: string | null;
+}
+
 interface Props {
-  item: PurchaseIntake;
+  seed?: InspectionOrderSeed;
   onClose: () => void;
   /** 맡기고 나서 목록을 다시 받게 — 리포트 링크가 나중에 여기로 들어온다 */
   onOrdered: () => void;
@@ -56,16 +68,22 @@ function tomorrow(): string {
   return d.toISOString().slice(0, 10);
 }
 
-export default function InspectionOrderModal({ item, onClose, onOrdered }: Props) {
+export default function InspectionOrderModal({ seed, onClose, onOrdered }: Props) {
   useEscClose(onClose);
+
+  // 매입 차량에서 열렸는지 — 그 차를 맡기는 자리라 차량번호를 바꾸게 두면 엉뚱한 차가 접수된다.
+  const fixedCarNumber = (seed?.carNumber ?? '').trim();
+  const locked = fixedCarNumber.length > 0;
+  const [carNumber, setCarNumber] = useState(fixedCarNumber);
+  const [carModel, setCarModel] = useState(seed?.carModel ?? '');
 
   const [address, setAddress] = useState('');
   const [detailAddress, setDetailAddress] = useState('');
   const [date, setDate] = useState(tomorrow);
   const [time, setTime] = useState('');
   const [contact, setContact] = useState('');
-  const [carOwner, setCarOwner] = useState(item.customerName ?? '');
-  const [customerContact, setCustomerContact] = useState(item.customerPhone ?? '');
+  const [carOwner, setCarOwner] = useState(seed?.carOwner ?? '');
+  const [customerContact, setCustomerContact] = useState(seed?.customerContact ?? '');
   const [memo, setMemo] = useState('');
 
   const [slots, setSlots] = useState<SlotsResponse | null>(null);
@@ -74,20 +92,26 @@ export default function InspectionOrderModal({ item, onClose, onOrdered }: Props
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const carNumber = (item.vehicleNumber ?? '').trim();
-
   // 창을 열 때 한 번 — 이미 맡긴 차를 또 맡기면 평가사가 두 명 가고 진단비도 두 번 나간다.
+  const plate = carNumber.trim();
   useEffect(() => {
-    if (!carNumber) return;
+    // 직접 치는 경우엔 글자마다 부르지 않는다. 번호판은 최소 7글자(12가3456)라 그 전엔 묻지 않는다.
+    if (plate.length < 7) {
+      setDuplicate(false);
+      return;
+    }
     let alive = true;
-    void api<{ isDuplicate: boolean }>(`/carvior/check-duplicate?carNumber=${encodeURIComponent(carNumber)}`)
+    const t = setTimeout(() => {
+    void api<{ isDuplicate: boolean }>(`/carvior/check-duplicate?carNumber=${encodeURIComponent(plate)}`)
       .then(r => alive && setDuplicate(r.isDuplicate))
       // 확인을 못 한 것과 "중복 아님"은 다르다. 막지는 않고 저쪽에서 한 번 더 걸러낸다.
       .catch(() => undefined);
+    }, locked ? 0 : 500);
     return () => {
       alive = false;
+      clearTimeout(t);
     };
-  }, [carNumber]);
+  }, [plate, locked]);
 
   /*
     주소·날짜가 정해지면 갈 수 있는 시간을 받아 온다.
@@ -127,7 +151,7 @@ export default function InspectionOrderModal({ item, onClose, onOrdered }: Props
 
   const submit = async () => {
     const missing = [
-      !carNumber && '차량번호',
+      !plate && '차량번호',
       !address.trim() && '차량 위치',
       !date && '날짜',
       !time && '시간',
@@ -144,8 +168,8 @@ export default function InspectionOrderModal({ item, onClose, onOrdered }: Props
       const res = await api<OrderResult>('/carvior/inspection-request', {
         method: 'POST',
         body: {
-          carNumber,
-          carModel: item.vehicleName || undefined,
+          carNumber: plate,
+          carModel: carModel.trim() || undefined,
           address: address.trim(),
           detailAddress: detailAddress.trim() || undefined,
           // 저쪽이 쓰는 형식 그대로 — "2026-11-20 14:00"
@@ -194,10 +218,33 @@ export default function InspectionOrderModal({ item, onClose, onOrdered }: Props
           </button>
         </div>
 
-        <div className="mt-2 flex items-center gap-2 rounded-xl bg-slate-50 px-3 py-2">
-          <span className="font-mono text-sm font-bold text-slate-800">{carNumber || '차량번호 없음'}</span>
-          <span className="text-xs text-slate-500">{item.vehicleName || '차명 없음'}</span>
-        </div>
+        {locked ? (
+          <div className="mt-2 flex items-center gap-2 rounded-xl bg-slate-50 px-3 py-2">
+            <span className="font-mono text-sm font-bold text-slate-800">{plate}</span>
+            <span className="text-xs text-slate-500">{carModel || '차명 없음'}</span>
+          </div>
+        ) : (
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            <div>
+              <label className={LABEL}>차량번호 *</label>
+              <input
+                value={carNumber}
+                onChange={e => setCarNumber(e.target.value)}
+                placeholder="12가3456"
+                className={`${FIELD} mt-1 font-mono`}
+              />
+            </div>
+            <div>
+              <label className={LABEL}>차명</label>
+              <input
+                value={carModel}
+                onChange={e => setCarModel(e.target.value)}
+                placeholder="그랜저 IG 2022"
+                className={`${FIELD} mt-1`}
+              />
+            </div>
+          </div>
+        )}
         <p className="mt-1.5 text-[11px] text-slate-500">
           직접 보러 가는 대신 카비어 평가사가 가서 진단 리포트를 올려 줍니다. <b>진단비가 청구에 올라갑니다.</b>
         </p>

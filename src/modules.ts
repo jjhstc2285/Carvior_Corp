@@ -8,6 +8,7 @@ export type ModuleKey =
   | 'settlement'
   | 'parking'
   | 'vehicle'
+  | 'inspection'
   | 'ad'
   | 'purchaseIntake'
   | 'stockFinance'
