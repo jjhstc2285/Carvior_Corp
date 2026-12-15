@@ -63,7 +63,7 @@ import AdModule from './components/ad/AdModule';
 import { useChatUnread } from './components/chat/useChat';
 import RealtimeToasts from './components/RealtimeToasts';
 import InspectionPromo from './components/InspectionPromo';
-import CarviorPanel from './components/inspection/CarviorPanel';
+import InspectionModule from './components/inspection/InspectionModule';
 import LoginPage from './components/auth/LoginPage';
 import VendorModule from './components/vendor/VendorModule';
 import PropertyModule from './components/property/PropertyModule';
@@ -100,7 +100,7 @@ function ModuleContent({ module, role }: { module: ModuleKey; role: Role }) {
   if (module === 'workLog') return <WorkLogModule role={role} />;
   if (module === 'approval') return <ApprovalModule role={role} />;
   if (module === 'vehicle') return <VehicleModule />;
-  if (module === 'inspection') return <CarviorPanel role={role} />;
+  if (module === 'inspection') return <InspectionModule role={role} />;
   if (module === 'chat') return <ChatModule role={role} />;
   if (module === 'cleaning') return <CleaningModule role={role} />;
   /*

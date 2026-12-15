@@ -1,57 +1,53 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, FileText, Plus, RefreshCw, Search } from 'lucide-react';
+import { AlertTriangle, CalendarClock, CheckCircle2, FileText, Plus, RefreshCw, Search, Clock } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import InspectionOrderModal from './InspectionOrderModal';
+import InspectionDetail from './InspectionDetail';
+import type { Inspection } from './types';
+import {
+  markSeen,
+  readSeen,
+  shortDateTime,
+  statusTone,
+  todayKey,
+  won,
+} from './types';
 
 /**
  * 검차 관리 — 카비어 평가사에게 맡긴 차들.
  *
- * 전에는 검차를 맡기는 자리가 **매입 관리 안에만** 있었다. 매입으로 잡아 둔 차가 아니면
- * 맡길 방법이 없었고, 맡긴 뒤에 어떻게 됐는지(배정됐는지·리포트가 올라왔는지)는
- * 아예 볼 자리가 없어서 카비어에 전화로 물어야 했다. 서버에는 이미 그 목록을 받아오는
- * 자리가 있었는데(GET /carvior/inspections) 화면만 없었다.
+ * 왜 카비어 관리자 화면을 틀에 띄우지 않았나.
+ * 한 번 그렇게 만들어 봤는데, 그건 카비어 운영자가 보는 화면이라 상사 직원에게는
+ * 읽을 수 없는 자리가 절반이었다 — "실시간 지도 배정", "취소 로그" 같은 것들은
+ * 평가사를 굴리는 사람의 말이지 차를 맡기는 사람의 말이 아니다. 제목이 두 번 뜨고
+ * 새로고침 버튼이 두 개 생기는 건 덤이었다.
+ *
+ * 그래서 자료만 저쪽에서 받아 오고(GET /carvior/inspections) 화면은 여기서 그린다.
+ * 상사가 검차에서 하는 일은 네 가지뿐이다 — 맡기고, 어떻게 되는지 보고, 리포트 받고,
+ * 얼마 나왔는지 본다. 그 네 가지만 크게 둔다.
  *
  * 맡기는 건 관리자만 — 누르면 진단비가 상사 청구액에 올라간다.
  * 보는 건 전 직원 — 리포트는 다 같이 봐야 쓸모가 있다.
  */
 
-interface Inspection {
-  id: number;
-  carNumber: string;
-  carModel: string | null;
-  status: string;
-  /** 저쪽이 만들어 주는 한국어 상태 — 여기서 또 매핑하면 두 군데가 어긋난다 */
-  statusLabel: string;
-  preferredDateTime: string | null;
-  /** 배정된 평가사 이름. 배정 전이면 없다 */
-  assignedDriverName: string | null;
-  dealerName: string | null;
-  mileage: number | null;
-  /** 진단이 끝나고 리포트가 올라오면 생긴다 */
-  reportUrl: string | null;
-  createdAt: string;
-}
+type FilterKey = 'all' | 'today' | 'waiting' | 'open' | 'done' | 'cancelled';
 
-/** 상태 칩 색 — 상태 글자는 저쪽 것을 그대로 쓰고, 색만 여기서 고른다. */
-function statusTone(status: string): string {
-  if (status === 'COMPLETED') return 'bg-emerald-50 text-emerald-700 border-emerald-200';
-  if (status === 'CANCELLED') return 'bg-slate-100 text-slate-500 border-slate-200';
-  if (status === 'PENDING') return 'bg-amber-50 text-amber-700 border-amber-200';
-  return 'bg-indigo-50 text-indigo-700 border-indigo-200';
-}
-
-function shortDateTime(value: string | null): string {
-  if (!value) return '-';
-  // 저쪽은 "2026-12-20 14:00" 또는 ISO 로 준다. 둘 다 앞 16글자가 쓸 만하다.
-  return value.replace('T', ' ').slice(5, 16);
-}
-
-const FILTERS: { key: string; label: string; match: (s: string) => boolean }[] = [
-  { key: 'all', label: '전체', match: () => true },
-  { key: 'open', label: '진행 중', match: s => s !== 'COMPLETED' && s !== 'CANCELLED' },
-  { key: 'unassigned', label: '배정 대기', match: s => s === 'PENDING' },
-  { key: 'done', label: '완료', match: s => s === 'COMPLETED' },
+const FILTERS: { key: FilterKey; label: string }[] = [
+  { key: 'all', label: '전체' },
+  { key: 'open', label: '진행 중' },
+  { key: 'waiting', label: '배정 대기' },
+  { key: 'done', label: '완료' },
+  { key: 'cancelled', label: '취소' },
 ];
+
+function matches(key: FilterKey, r: Inspection, today: string): boolean {
+  if (key === 'all') return true;
+  if (key === 'today') return (r.preferredDateTime ?? '').slice(0, 10) === today && r.status !== 'CANCELLED';
+  if (key === 'waiting') return r.status === 'PENDING';
+  if (key === 'open') return r.status !== 'COMPLETED' && r.status !== 'CANCELLED';
+  if (key === 'done') return r.status === 'COMPLETED';
+  return r.status === 'CANCELLED';
+}
 
 export default function InspectionModule({ role }: { role: 'EMPLOYEE' | 'ADMIN' }) {
   const isAdmin = role === 'ADMIN';
@@ -60,8 +56,12 @@ export default function InspectionModule({ role }: { role: 'EMPLOYEE' | 'ADMIN' 
   /** 연동 자체가 막힌 경우(상사에 발주사 계정이 없음 등) — 저쪽이 보낸 이유를 그대로 보여준다 */
   const [blocked, setBlocked] = useState<string | null>(null);
   const [orderOpen, setOrderOpen] = useState(false);
-  const [filter, setFilter] = useState('all');
+  const [filter, setFilter] = useState<FilterKey>('all');
   const [query, setQuery] = useState('');
+  const [picked, setPicked] = useState<Inspection | null>(null);
+  const [seen, setSeen] = useState<Set<number>>(() => readSeen());
+
+  const today = todayKey();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -71,190 +71,298 @@ export default function InspectionModule({ role }: { role: 'EMPLOYEE' | 'ADMIN' 
       setBlocked(null);
     } catch (e) {
       setRows([]);
-      setBlocked(
-        e instanceof ApiError
-          ? e.message
-          : '검차 현황을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.',
-      );
+      setBlocked(e instanceof ApiError ? e.message : '검차 목록을 불러오지 못했습니다.');
     } finally {
       setLoading(false);
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  useEffect(() => { void load(); }, [load]);
 
   const shown = useMemo(() => {
-    const f = FILTERS.find(x => x.key === filter) ?? FILTERS[0];
     const q = query.trim().toLowerCase();
     return rows.filter(r => {
-      if (!f.match(r.status)) return false;
+      if (!matches(filter, r, today)) return false;
       if (!q) return true;
-      return [r.carNumber, r.carModel, r.assignedDriverName, r.dealerName]
-        .filter(Boolean)
-        .some(v => String(v).toLowerCase().includes(q));
+      return [r.carNumber, r.carModel, r.assignedDriverName, r.dealerName, r.address]
+        .some(v => (v ?? '').toLowerCase().includes(q));
     });
-  }, [rows, filter, query]);
+  }, [rows, filter, query, today]);
 
-  // 머리에 걸어 둘 숫자 — 사람들이 가장 먼저 보는 건 "배정 안 된 게 몇 건인가"다.
-  const counts = useMemo(
-    () => ({
-      total: rows.length,
-      pending: rows.filter(r => r.status === 'PENDING').length,
-      report: rows.filter(r => r.reportUrl).length,
-    }),
-    [rows],
-  );
+  /*
+    머리에 거는 네 숫자. 사장님이 아침에 보고 싶은 것 순서다 —
+    오늘 누가 오나 → 아직 사람이 안 붙은 게 있나 → 새로 올라온 리포트가 있나 → 이번 달 얼마.
+  */
+  const sum = useMemo(() => {
+    const month = today.slice(0, 7);
+    const thisMonth = rows.filter(r => (r.createdAt ?? '').slice(0, 7) === month && r.status !== 'CANCELLED');
+    return {
+      today: rows.filter(r => matches('today', r, today)).length,
+      waiting: rows.filter(r => r.status === 'PENDING').length,
+      fresh: rows.filter(r => r.reportUrl && !seen.has(r.id)).length,
+      monthCount: thisMonth.length,
+      monthWon: thisMonth.reduce((a, r) => a + (r.billingAmount ?? 0), 0),
+    };
+  }, [rows, seen, today]);
+
+  const openReport = (r: Inspection) => {
+    setSeen(markSeen(r.id));
+    if (r.reportUrl) window.open(r.reportUrl, '_blank', 'noopener');
+  };
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-          <span>
-            맡긴 검차 <b className="text-slate-800">{counts.total}</b>건
-          </span>
-          <span className="text-slate-300">·</span>
-          <span>
-            배정 대기 <b className="text-amber-600">{counts.pending}</b>건
-          </span>
-          <span className="text-slate-300">·</span>
-          <span>
-            리포트 <b className="text-emerald-600">{counts.report}</b>건
-          </span>
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold tracking-tight text-slate-900">검차 관리</h2>
+          <p className="text-xs text-slate-500">카비어 평가사가 찾아가서 차 상태를 봐 드립니다.</p>
         </div>
         <div className="flex items-center gap-2">
           <button
             onClick={() => void load()}
             disabled={loading}
-            className="flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+            className="flex items-center gap-1 rounded-xl bg-white px-3 py-2 text-xs font-semibold text-slate-500 ring-1 ring-slate-200 hover:ring-indigo-300 disabled:opacity-50"
           >
-            <RefreshCw size={13} /> 새로고침
+            <RefreshCw size={13} className={loading ? 'animate-spin' : ''} /> 새로고침
           </button>
           {isAdmin && (
             <button
               onClick={() => setOrderOpen(true)}
-              className="flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-500"
+              className="flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-bold text-white shadow-sm hover:bg-indigo-500"
             >
-              <Plus size={14} /> 검차 맡기기
+              <Plus size={16} /> 차 맡기기
             </button>
           )}
         </div>
       </div>
 
-      {/*
-        왜 맡기기가 관리자만인지 한 줄로 적어 둔다 — 안 적으면 직원이 버튼을 못 찾고
-        "고장났다"고 말한다. 버튼이 없는 것과 권한이 없는 것은 다르다.
-      */}
-      {!isAdmin && (
-        <p className="rounded-lg bg-slate-50 px-3 py-2 text-[11px] text-slate-500">
-          검차를 맡기는 건 관리자만 할 수 있습니다 — 누르면 진단비가 청구에 올라갑니다.
-          필요하시면 관리자에게 말씀해 주세요. 진행 상태와 리포트는 모두 보실 수 있습니다.
-        </p>
-      )}
-
       {blocked && (
-        <p className="flex items-start gap-1.5 rounded-lg bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
+        <p className="flex items-start gap-1.5 rounded-xl bg-amber-50 px-4 py-3 text-xs font-medium text-amber-800">
           <AlertTriangle size={14} className="mt-px shrink-0" />
           {blocked}
         </p>
       )}
 
+      {/* 누르면 아래 목록이 그걸로 걸러진다 — 숫자만 보여 주고 끝내면 "그래서 어느 건데"가 남는다 */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Tile
+          active={filter === 'today'}
+          onClick={() => setFilter(filter === 'today' ? 'all' : 'today')}
+          icon={<CalendarClock size={16} />}
+          tone="indigo"
+          label="오늘 방문"
+          value={sum.today}
+          hint="오늘 평가사가 갑니다"
+        />
+        <Tile
+          active={filter === 'waiting'}
+          onClick={() => setFilter(filter === 'waiting' ? 'all' : 'waiting')}
+          icon={<Clock size={16} />}
+          tone={sum.waiting > 0 ? 'amber' : 'slate'}
+          label="배정 대기"
+          value={sum.waiting}
+          hint={sum.waiting > 0 ? '아직 갈 사람을 찾는 중입니다' : '모두 배정됐습니다'}
+        />
+        <Tile
+          active={false}
+          onClick={() => setFilter('done')}
+          icon={<FileText size={16} />}
+          tone={sum.fresh > 0 ? 'emerald' : 'slate'}
+          label="새 리포트"
+          value={sum.fresh}
+          hint={sum.fresh > 0 ? '아직 안 열어 보신 리포트' : '새로 올라온 건 없습니다'}
+        />
+        <Tile
+          active={false}
+          onClick={() => setFilter('all')}
+          icon={<CheckCircle2 size={16} />}
+          tone="slate"
+          label="이번 달"
+          value={sum.monthCount}
+          hint={sum.monthWon > 0 ? `청구 ${won(sum.monthWon)}` : '청구 금액 집계 전'}
+        />
+      </div>
+
+      {!isAdmin && (
+        <p className="rounded-xl bg-slate-50 px-4 py-2.5 text-[11px] text-slate-500">
+          차를 맡기는 건 관리자만 할 수 있습니다 — 누르면 진단비가 청구에 올라갑니다.
+          필요하시면 관리자에게 말씀해 주세요. 진행 상태와 리포트는 모두 보실 수 있습니다.
+        </p>
+      )}
+
       <div className="flex flex-wrap items-center gap-2">
-        <div className="flex gap-1">
+        <div className="flex flex-wrap gap-1">
           {FILTERS.map(f => (
             <button
               key={f.key}
               onClick={() => setFilter(f.key)}
-              className={`rounded-lg border px-2.5 py-1 text-xs transition-colors ${
+              className={`rounded-lg px-3 py-1.5 text-xs transition-colors ${
                 filter === f.key
-                  ? 'border-indigo-500 bg-indigo-600 font-bold text-white'
-                  : 'border-slate-200 bg-white text-slate-600 hover:border-indigo-300'
+                  ? 'bg-indigo-600 font-bold text-white'
+                  : 'bg-white text-slate-600 ring-1 ring-slate-200 hover:ring-indigo-300'
               }`}
             >
               {f.label}
             </button>
           ))}
         </div>
-        <div className="relative">
-          <Search size={13} className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-400" />
+        <div className="relative ml-auto">
+          <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
           <input
             value={query}
             onChange={e => setQuery(e.target.value)}
-            placeholder="차량번호 · 차명 · 평가사"
-            className="w-52 rounded-lg border border-slate-200 py-1.5 pl-7 pr-2 text-xs outline-none focus:border-indigo-400"
+            placeholder="차량번호 · 차명 · 평가사 · 주소"
+            className="w-60 rounded-xl bg-white py-2 pl-8 pr-3 text-xs outline-none ring-1 ring-slate-200 focus:ring-indigo-400"
           />
         </div>
       </div>
 
-      <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-        <table className="w-full min-w-[720px] text-left text-xs">
-          <thead className="bg-slate-50 text-[11px] font-semibold text-slate-500">
-            <tr>
-              <th className="px-3 py-2">차량번호</th>
-              <th className="px-3 py-2">차명</th>
-              <th className="px-3 py-2">검차 일시</th>
-              <th className="px-3 py-2">상태</th>
-              <th className="px-3 py-2">배정 평가사</th>
-              <th className="px-3 py-2">신청자</th>
-              <th className="px-3 py-2">리포트</th>
-            </tr>
-          </thead>
-          <tbody>
-            {loading ? (
-              <tr>
-                <td colSpan={7} className="px-3 py-8 text-center text-slate-400">
-                  불러오는 중…
-                </td>
-              </tr>
-            ) : shown.length === 0 ? (
-              <tr>
-                <td colSpan={7} className="px-3 py-8 text-center text-slate-400">
-                  {rows.length === 0 ? '아직 맡긴 검차가 없습니다.' : '조건에 맞는 건이 없습니다.'}
-                </td>
-              </tr>
-            ) : (
-              shown.map(r => (
-                <tr key={r.id} className="border-t border-slate-100 hover:bg-slate-50/60">
-                  <td className="px-3 py-2 font-mono font-bold text-slate-800">{r.carNumber}</td>
-                  <td className="px-3 py-2 text-slate-600">{r.carModel || '-'}</td>
-                  <td className="px-3 py-2 text-slate-600">{shortDateTime(r.preferredDateTime)}</td>
-                  <td className="px-3 py-2">
-                    <span className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${statusTone(r.status)}`}>
-                      {r.statusLabel}
-                    </span>
-                  </td>
-                  <td className="px-3 py-2 text-slate-600">
-                    {r.assignedDriverName || <span className="text-amber-600">배정 대기</span>}
-                  </td>
-                  <td className="px-3 py-2 text-slate-500">{r.dealerName || '-'}</td>
-                  <td className="px-3 py-2">
-                    {r.reportUrl ? (
-                      <a
-                        href={r.reportUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 font-semibold text-indigo-600 hover:underline"
-                      >
-                        <FileText size={12} /> 보기
-                      </a>
-                    ) : (
-                      <span className="text-slate-300">-</span>
-                    )}
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
+      <InspectionTable
+        rows={shown}
+        total={rows.length}
+        loading={loading}
+        seen={seen}
+        onPick={setPicked}
+        onOpenReport={openReport}
+      />
 
-      {orderOpen && (
-        <InspectionOrderModal
-          onClose={() => setOrderOpen(false)}
-          onOrdered={() => void load()}
+      {picked && (
+        <InspectionDetail
+          row={picked}
+          onClose={() => setPicked(null)}
+          onOpenReport={openReport}
         />
       )}
+
+      {orderOpen && (
+        <InspectionOrderModal onClose={() => setOrderOpen(false)} onOrdered={() => void load()} />
+      )}
+    </div>
+  );
+}
+
+const TONES: Record<string, string> = {
+  indigo: 'bg-indigo-50 text-indigo-600',
+  amber: 'bg-amber-50 text-amber-600',
+  emerald: 'bg-emerald-50 text-emerald-600',
+  slate: 'bg-slate-100 text-slate-500',
+};
+
+/** 머리에 거는 숫자 한 칸. 숫자만 크게 두고, 그 밑에 그게 무슨 뜻인지 한 줄 적는다. */
+function Tile({
+  icon, tone, label, value, hint, active, onClick,
+}: {
+  icon: React.ReactNode;
+  tone: keyof typeof TONES | string;
+  label: string;
+  value: number;
+  hint: string;
+  active: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      className={`rounded-2xl bg-white px-4 py-3.5 text-left ring-1 transition-all hover:ring-indigo-300 ${
+        active ? 'ring-2 ring-indigo-500' : 'ring-slate-200'
+      }`}
+    >
+      <div className="mb-1.5 flex items-center gap-2">
+        <span className={`flex h-7 w-7 items-center justify-center rounded-lg ${TONES[tone] ?? TONES.slate}`}>
+          {icon}
+        </span>
+        <span className="text-xs font-semibold text-slate-500">{label}</span>
+      </div>
+      <p className="text-2xl font-bold leading-none tracking-tight text-slate-900">{value}</p>
+      <p className="mt-1.5 truncate text-[11px] text-slate-400">{hint}</p>
+    </button>
+  );
+}
+
+/**
+ * 목록.
+ *
+ * 행 아무 데나 누르면 서랍이 열린다 — "자세히" 같은 작은 글자를 정확히 맞춰 누르게
+ * 하면 손이 두 번 간다. 리포트만 따로 눌러 바로 열 수 있게 그 칸은 누르기를 가로챈다.
+ */
+function InspectionTable({
+  rows, total, loading, seen, onPick, onOpenReport,
+}: {
+  rows: Inspection[];
+  total: number;
+  loading: boolean;
+  seen: Set<number>;
+  onPick: (r: Inspection) => void;
+  onOpenReport: (r: Inspection) => void;
+}) {
+  return (
+    <div className="overflow-x-auto rounded-2xl bg-white ring-1 ring-slate-200">
+      <table className="w-full min-w-[760px] text-left text-xs">
+        <thead className="bg-slate-50/80 text-[11px] font-semibold text-slate-500">
+          <tr>
+            <th className="px-4 py-2.5">차량</th>
+            <th className="px-4 py-2.5">방문 예정</th>
+            <th className="px-4 py-2.5">장소</th>
+            <th className="px-4 py-2.5">상태</th>
+            <th className="px-4 py-2.5">평가사</th>
+            <th className="px-4 py-2.5">리포트</th>
+          </tr>
+        </thead>
+        <tbody>
+          {loading ? (
+            <tr><td colSpan={6} className="px-4 py-12 text-center text-slate-400">불러오는 중…</td></tr>
+          ) : rows.length === 0 ? (
+            <tr>
+              <td colSpan={6} className="px-4 py-12 text-center">
+                <p className="text-sm font-semibold text-slate-500">
+                  {total === 0 ? '아직 맡기신 차가 없습니다.' : '조건에 맞는 건이 없습니다.'}
+                </p>
+                {total === 0 && (
+                  <p className="mt-1 text-xs text-slate-400">
+                    위 <b>차 맡기기</b>를 누르시면 평가사가 찾아갑니다.
+                  </p>
+                )}
+              </td>
+            </tr>
+          ) : (
+            rows.map(r => (
+              <tr
+                key={r.id}
+                onClick={() => onPick(r)}
+                className="cursor-pointer border-t border-slate-100 hover:bg-indigo-50/40"
+              >
+                <td className="px-4 py-3">
+                  <span className="block font-mono font-bold text-slate-800">{r.carNumber}</span>
+                  <span className="block text-[11px] text-slate-400">{r.carModel || '-'}</span>
+                </td>
+                <td className="px-4 py-3 text-slate-600">{shortDateTime(r.preferredDateTime)}</td>
+                <td className="max-w-[220px] truncate px-4 py-3 text-slate-500">{r.address || '-'}</td>
+                <td className="px-4 py-3">
+                  <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ${statusTone(r.status)}`}>
+                    {r.statusLabel}
+                  </span>
+                </td>
+                <td className="px-4 py-3 text-slate-600">
+                  {r.assignedDriverName || <span className="text-amber-600">배정 대기</span>}
+                </td>
+                <td className="px-4 py-3" onClick={e => e.stopPropagation()}>
+                  {r.reportUrl ? (
+                    <button
+                      onClick={() => onOpenReport(r)}
+                      className="inline-flex items-center gap-1 font-semibold text-indigo-600 hover:underline"
+                    >
+                      <FileText size={12} /> 보기
+                      {!seen.has(r.id) && <span className="ml-0.5 h-1.5 w-1.5 rounded-full bg-rose-500" />}
+                    </button>
+                  ) : (
+                    <span className="text-slate-300">-</span>
+                  )}
+                </td>
+              </tr>
+            ))
+          )}
+        </tbody>
+      </table>
     </div>
   );
 }

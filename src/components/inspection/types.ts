@@ -1,0 +1,113 @@
+/**
+ * 검차 한 건.
+ *
+ * 카비어가 파트너 API 로 내보내는 모양 그대로다(`GET /partner-api/{상사}/inspections`).
+ * 상태 글자(statusLabel)는 저쪽이 만들어 준 것을 그대로 쓴다 — 여기서 또 매핑하면
+ * 두 군데가 어긋나고, 저쪽이 상태를 하나 늘리는 날 우리 화면만 빈칸이 된다.
+ */
+export interface Inspection {
+  id: number;
+  carNumber: string;
+  carModel: string | null;
+  /** PENDING / ASSIGNED / CONFIRMED / COMPLETED / CANCELLED */
+  status: string;
+  statusLabel: string;
+  preferredDateTime: string | null;
+  /** 배정된 평가사 이름. 배정 전이면 없다 */
+  assignedDriverName: string | null;
+  dealerName: string | null;
+  mileage: number | null;
+  /** 진단이 끝나고 리포트가 올라오면 생긴다 */
+  reportUrl: string | null;
+  createdAt: string;
+  updatedAt?: string;
+
+  /*
+    아래는 상사 화면을 그리려고 저쪽에 더 달라고 한 칸들이다.
+    옛 배포의 카비어는 안 보내 주므로 전부 선택 — 없으면 그 줄만 빠진다.
+  */
+  address?: string | null;
+  detailAddress?: string | null;
+  lat?: number | null;
+  lng?: number | null;
+  contact?: string | null;
+  additionalMemo?: string | null;
+  requestType?: 'PURCHASE_ESCORT' | 'REMOTE_INSPECTION' | null;
+  billingAmount?: number | null;
+  cancelledBySelf?: boolean;
+}
+
+/** 진행 단계 — 가로 네 칸으로 그린다. 취소는 단계가 아니라 끝이라서 여기 없다. */
+export const STEPS: { key: string; label: string; hint: string }[] = [
+  { key: 'PENDING', label: '접수', hint: '평가사를 찾는 중입니다' },
+  { key: 'ASSIGNED', label: '평가사 배정', hint: '갈 사람이 정해졌습니다' },
+  { key: 'CONFIRMED', label: '방문 확정', hint: '시간까지 맞췄습니다' },
+  { key: 'COMPLETED', label: '진단 완료', hint: '리포트가 올라옵니다' },
+];
+
+export function stepIndex(status: string): number {
+  const i = STEPS.findIndex(s => s.key === status);
+  return i < 0 ? 0 : i;
+}
+
+/** 상태 칩 색 — 글자는 저쪽 것, 색만 여기서 고른다. */
+export function statusTone(status: string): string {
+  if (status === 'COMPLETED') return 'bg-emerald-50 text-emerald-700 ring-emerald-200';
+  if (status === 'CANCELLED') return 'bg-slate-100 text-slate-500 ring-slate-200';
+  if (status === 'PENDING') return 'bg-amber-50 text-amber-700 ring-amber-200';
+  return 'bg-indigo-50 text-indigo-700 ring-indigo-200';
+}
+
+/** "2026-12-20 14:00" 과 ISO 둘 다 온다. 둘 다 앞 16 글자가 쓸 만하다. */
+export function dateTimeParts(value: string | null | undefined): { date: string; time: string } {
+  if (!value) return { date: '-', time: '' };
+  const v = value.replace('T', ' ');
+  return { date: v.slice(0, 10), time: v.slice(11, 16) };
+}
+
+export function shortDateTime(value: string | null | undefined): string {
+  const { date, time } = dateTimeParts(value);
+  if (date === '-') return '-';
+  return `${date.slice(5)} ${time}`.trim();
+}
+
+/** 오늘(현지) 날짜 yyyy-mm-dd */
+export function todayKey(): string {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+export function won(n: number | null | undefined): string {
+  if (n == null) return '-';
+  return `${n.toLocaleString('ko-KR')}원`;
+}
+
+/**
+ * 이미 열어 본 리포트 번호.
+ *
+ * "새 리포트 N건"을 세려면 어디까지 봤는지 알아야 하는데, 저쪽에는 그걸 적어 둘
+ * 자리가 없다. 사람마다 다른 값이라 서버에 둘 것도 아니어서 이 브라우저에만 적는다.
+ */
+const SEEN_KEY = 'carvior-biz-seen-reports';
+
+export function readSeen(): Set<number> {
+  try {
+    const raw = localStorage.getItem(SEEN_KEY);
+    if (!raw) return new Set();
+    return new Set((JSON.parse(raw) as number[]).filter(n => typeof n === 'number'));
+  } catch {
+    return new Set();
+  }
+}
+
+export function markSeen(id: number): Set<number> {
+  const next = readSeen();
+  next.add(id);
+  try {
+    localStorage.setItem(SEEN_KEY, JSON.stringify([...next]));
+  } catch {
+    /* 저장이 막혀 있어도(사생활 보호 모드 등) 화면은 돌아야 한다 */
+  }
+  return next;
+}

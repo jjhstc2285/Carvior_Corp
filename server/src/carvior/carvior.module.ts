@@ -215,6 +215,22 @@ export interface CarviorInspection {
   /** 진단이 끝나고 리포트가 올라오면 생긴다. 그 전에는 없다 */
   reportUrl: string | null;
   createdAt: string;
+  updatedAt?: string;
+
+  /*
+    아래는 우리 화면을 그리려고 저쪽에 더 달라고 한 칸들이다. 옛 배포의 카비어는
+    안 보내 주므로 전부 선택이다 — 없으면 화면에서 그 줄만 빠진다.
+  */
+  address?: string | null;
+  detailAddress?: string | null;
+  lat?: number | null;
+  lng?: number | null;
+  contact?: string | null;
+  additionalMemo?: string | null;
+  requestType?: 'PURCHASE_ESCORT' | 'REMOTE_INSPECTION' | null;
+  /** 이 건으로 상사에 청구되는 금액(VAT 포함, 원) */
+  billingAmount?: number | null;
+  cancelledBySelf?: boolean;
 }
 
 /** carvior.store 회원 조회 결과 — 저쪽이 내보내는 것만 담는다. */
