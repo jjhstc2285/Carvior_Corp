@@ -4,13 +4,19 @@ import {
   ConflictException,
   Controller,
   Get,
+  Param,
+  Patch,
   Post,
   Query,
   Injectable,
   Logger,
   Module,
   ServiceUnavailableException,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { memoryStorage } from 'multer';
 import { ConfigService } from '@nestjs/config';
 import { Role } from '@prisma/client';
 import { Public } from '../auth/public.decorator';
@@ -231,6 +237,21 @@ export interface CarviorInspection {
   /** 이 건으로 상사에 청구되는 금액(VAT 포함, 원) */
   billingAmount?: number | null;
   cancelledBySelf?: boolean;
+}
+
+/** 이 건에 보낼 수 있는 평가사. 연락처는 저쪽이 안 보낸다. */
+export interface CarviorDriver {
+  id: string;
+  name: string;
+  tier: string | null;
+  /** 차가 있는 곳에서 몇 km 떨어져 있는지. 좌표가 없으면 null */
+  km: number | null;
+  /** 지금 일을 받는 상태인지 */
+  isActive: boolean;
+  /** 위치가 최근 것인지 — 오래된 위치로 거리를 믿으면 안 된다 */
+  locationFresh: boolean;
+  /** 담당 지역이 이 주소를 포함하는지 */
+  regionMatch: boolean;
 }
 
 /** carvior.store 회원 조회 결과 — 저쪽이 내보내는 것만 담는다. */
@@ -501,6 +522,69 @@ export class CarviorService {
   }
 
   /**
+   * 이 건에 보낼 수 있는 평가사들 — 가까운 순.
+   *
+   * 연락처는 저쪽이 아예 안 보낸다. 배정 전 평가사들의 번호가 깔리면 상사가 직접
+   * 연락해 일정을 잡고 카비어는 그걸 모르게 된다.
+   */
+  async inspectionDrivers(id: number): Promise<CarviorDriver[]> {
+    const c = await this.creds();
+    const res = await this.get(`/api/v1/partner-api/${c.partner}/inspections/${id}/drivers`, c);
+    const body = (await res.json()) as { data?: CarviorDriver[] };
+    return body.data ?? [];
+  }
+
+  /** 평가사 배정. 끝났거나 취소된 건은 저쪽이 막는다. */
+  async assignInspection(id: number, driverId: string, driverName: string): Promise<unknown> {
+    const c = await this.creds();
+    const res = await this.send(
+      'PATCH',
+      `/api/v1/partner-api/${c.partner}/inspections/${id}/assign`,
+      { driverId, driverName },
+      c,
+    );
+    return res.json();
+  }
+
+  /**
+   * 명의이전 자동차등록증 — 사진을 올리고 딜러·차주에게 보낸다.
+   *
+   * 사진은 선택이다. 이미 올려 둔 것이 있으면 사진 없이 나머지 대상에게만 보낼 수 있고,
+   * 둘 다 안 고르고 사진만 올리면 문자 없이 사진만 바뀐다(잘못 올린 것 정정용).
+   * 대상별 1회 제한과 과금 기록은 저쪽에 있다 — 여기서 다시 세지 않는다.
+   */
+  async sendRegistration(
+    id: number,
+    fields: {
+      message?: string;
+      sendToDealer?: boolean;
+      sendToCustomer?: boolean;
+      dealerPhone?: string;
+      customerPhone?: string;
+    },
+    file?: { buffer: Buffer; mimetype: string; originalname: string },
+  ): Promise<unknown> {
+    const c = await this.creds();
+    const form = new FormData();
+    if (file) {
+      form.append('photo', new Blob([new Uint8Array(file.buffer)], { type: file.mimetype }), file.originalname);
+    }
+    if (fields.message) form.append('message', fields.message);
+    form.append('sendToDealer', fields.sendToDealer ? 'true' : 'false');
+    form.append('sendToCustomer', fields.sendToCustomer ? 'true' : 'false');
+    if (fields.dealerPhone) form.append('dealerPhone', fields.dealerPhone);
+    if (fields.customerPhone) form.append('customerPhone', fields.customerPhone);
+
+    const res = await this.send(
+      'POST',
+      `/api/v1/partner-api/${c.partner}/inspections/${id}/registration`,
+      form,
+      c,
+    );
+    return res.json();
+  }
+
+  /**
    * 이미 진단이 돌고 있는 차인지.
    *
    * 주문 버튼을 누르기 전에 확인한다 — 같은 차를 두 번 맡기면 평가사가 두 명 가고
@@ -586,20 +670,27 @@ export class CarviorService {
    * 오기 때문에 덮으면 화면에서 뭘 고쳐야 할지 알 수 없다.
    */
   private async send(
-    method: 'GET' | 'POST',
+    method: 'GET' | 'POST' | 'PATCH',
     path: string,
     body: unknown,
     creds: { partner: string; clientId: string; clientSecret: string },
   ): Promise<Response> {
+    /*
+      사진이 붙는 요청(등록증)은 FormData 로 온다. 그때는 JSON 으로 싸지 않고 그대로
+      넘기며, Content-Type 도 **직접 적지 않는다** — 경계 문자열(boundary)은 fetch 가
+      만들어 붙이는 것이라, 손으로 적으면 저쪽이 본문을 못 가른다.
+    */
+    const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
     const call = async () =>
       fetch(`${this.baseUrl}${path}`, {
         method,
         headers: {
           Authorization: `Bearer ${await this.accessToken(creds)}`,
-          ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+          ...(body === undefined || isForm ? {} : { 'Content-Type': 'application/json' }),
         },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        signal: AbortSignal.timeout(20_000),
+        ...(body === undefined ? {} : { body: isForm ? (body as FormData) : JSON.stringify(body) }),
+        // 사진이 붙으면 올리는 데 더 걸린다
+        signal: AbortSignal.timeout(isForm ? 60_000 : 20_000),
       });
 
     let res = await call();
@@ -796,6 +887,46 @@ export class CarviorController {
     const target = carNumber?.trim();
     if (!target) return { isDuplicate: false };
     return { isDuplicate: await this.carvior.isAlreadyRequested(target) };
+  }
+
+  /** 이 건에 보낼 수 있는 평가사들 — 고르는 건 관리자지만, 누가 올지는 다 같이 본다. */
+  @Get('inspections/:id/drivers')
+  drivers(@Param('id') id: string) {
+    return this.carvior.inspectionDrivers(Number(id));
+  }
+
+  /** 평가사 배정 — 관리자만. 누르면 그 사람 일정에 들어간다. */
+  @Roles(Role.ADMIN)
+  @Patch('inspections/:id/assign')
+  assign(@Param('id') id: string, @Body() body: { driverId?: string; driverName?: string }) {
+    const driverId = (body?.driverId ?? '').trim();
+    const driverName = (body?.driverName ?? '').trim();
+    if (!driverId || !driverName) throw new BadRequestException('평가사를 골라 주세요.');
+    return this.carvior.assignInspection(Number(id), driverId, driverName);
+  }
+
+  /** 명의이전 등록증 올리기·보내기 — 관리자만(문자는 건당 돈이 나간다). */
+  @Roles(Role.ADMIN)
+  @Post('inspections/:id/registration')
+  @UseInterceptors(
+    FileInterceptor('photo', { storage: memoryStorage(), limits: { fileSize: 12 * 1024 * 1024, files: 1 } }),
+  )
+  registration(
+    @Param('id') id: string,
+    @Body() body: { message?: string; sendToDealer?: string; sendToCustomer?: string; dealerPhone?: string; customerPhone?: string },
+    @UploadedFile() file?: Express.Multer.File,
+  ) {
+    return this.carvior.sendRegistration(
+      Number(id),
+      {
+        message: body?.message,
+        sendToDealer: body?.sendToDealer === 'true',
+        sendToCustomer: body?.sendToCustomer === 'true',
+        dealerPhone: body?.dealerPhone,
+        customerPhone: body?.customerPhone,
+      },
+      file ? { buffer: file.buffer, mimetype: file.mimetype, originalname: file.originalname } : undefined,
+    );
   }
 }
 

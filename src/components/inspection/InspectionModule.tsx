@@ -79,6 +79,15 @@ export default function InspectionModule({ role }: { role: 'EMPLOYEE' | 'ADMIN' 
 
   useEffect(() => { void load(); }, [load]);
 
+  /*
+    목록을 다시 받아 오면 서랍이 보던 건도 새 값으로 바꿔 준다.
+    안 하면 평가사를 배정하고도 서랍에는 "아직 배정 전"이 그대로 남아서,
+    사람은 배정이 안 된 줄 알고 한 번 더 누른다.
+  */
+  useEffect(() => {
+    setPicked(prev => (prev ? rows.find(r => r.id === prev.id) ?? prev : prev));
+  }, [rows]);
+
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
     return rows.filter(r => {
@@ -229,8 +238,10 @@ export default function InspectionModule({ role }: { role: 'EMPLOYEE' | 'ADMIN' 
       {picked && (
         <InspectionDetail
           row={picked}
+          role={role}
           onClose={() => setPicked(null)}
           onOpenReport={openReport}
+          onChanged={() => void load()}
         />
       )}
 

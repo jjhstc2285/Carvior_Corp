@@ -1,7 +1,9 @@
-import { useEffect } from 'react';
-import { Check, FileText, MapPin, Phone, StickyNote, User, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Check, FileImage, FileText, MapPin, Phone, StickyNote, User, UserPlus, X } from 'lucide-react';
 import type { Inspection } from './types';
-import { STEPS, dateTimeParts, statusTone, stepIndex, won } from './types';
+import { STEPS, dateTimeParts, shortDateTime, statusTone, stepIndex, won } from './types';
+import AssignDriverModal from './AssignDriverModal';
+import RegistrationModal from './RegistrationModal';
 
 /**
  * 검차 한 건을 펼쳐 보는 서랍.
@@ -15,13 +17,23 @@ import { STEPS, dateTimeParts, statusTone, stepIndex, won } from './types';
  */
 export default function InspectionDetail({
   row,
+  role,
   onClose,
   onOpenReport,
+  onChanged,
 }: {
   row: Inspection;
+  role: 'EMPLOYEE' | 'ADMIN';
   onClose: () => void;
   onOpenReport: (row: Inspection) => void;
+  /** 배정·등록증처럼 저쪽 자료를 바꾼 뒤 — 목록을 다시 받아 온다 */
+  onChanged: () => void;
 }) {
+  const isAdmin = role === 'ADMIN';
+  const [assignOpen, setAssignOpen] = useState(false);
+  const [regOpen, setRegOpen] = useState(false);
+  /** 끝났거나 취소된 건은 배정을 바꿀 수 없다 — 저쪽도 막는다 */
+  const canAssign = isAdmin && row.status !== 'COMPLETED' && row.status !== 'CANCELLED';
   // ESC 로 닫기 — 서랍은 닫는 길이 두 개 이상이어야 사람이 갇히지 않는다
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -112,11 +124,61 @@ export default function InspectionDetail({
           </Row>
 
           <Row icon={<User size={14} />} label="평가사">
-            {row.assignedDriverName ? (
-              <b className="text-slate-800">{row.assignedDriverName}</b>
-            ) : (
-              <span className="font-semibold text-amber-600">아직 배정 전입니다</span>
-            )}
+            <span className="flex flex-wrap items-center gap-2">
+              {row.assignedDriverName ? (
+                <b className="text-slate-800">{row.assignedDriverName}</b>
+              ) : (
+                <span className="font-semibold text-amber-600">아직 배정 전입니다</span>
+              )}
+              {canAssign && (
+                <button
+                  onClick={() => setAssignOpen(true)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-indigo-500"
+                >
+                  <UserPlus size={11} /> {row.assignedDriverName ? '바꾸기' : '배정하기'}
+                </button>
+              )}
+            </span>
+          </Row>
+
+          {/*
+            명의이전 등록증.
+
+            매입한 차의 명의가 상사로 넘어오면 그 등록증을 딜러와 차주에게 보내 줘야 한다.
+            전에는 상사가 카비어에 사진을 넘기고 카비어가 대신 보냈다.
+          */}
+          <Row icon={<FileImage size={14} />} label="명의이전 등록증">
+            <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              {row.transferredRegistrationUrl ? (
+                <a
+                  href={row.transferredRegistrationUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-semibold text-indigo-600 hover:underline"
+                >
+                  올린 사진 보기
+                </a>
+              ) : (
+                <span className="text-slate-400">아직 올리지 않았습니다</span>
+              )}
+              {isAdmin && (
+                <button
+                  onClick={() => setRegOpen(true)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-white px-2 py-1 text-[11px] font-bold text-slate-600 ring-1 ring-slate-200 hover:ring-indigo-400"
+                >
+                  {row.transferredRegistrationUrl ? '보내기 · 바꾸기' : '올리고 보내기'}
+                </button>
+              )}
+              <span className="block w-full text-[11px] text-slate-400">
+                {row.registrationSentToDealerAt
+                  ? `딜러 ${shortDateTime(row.registrationSentToDealerAt)} 보냄`
+                  : '딜러 미발송'}
+                {' · '}
+                {row.registrationSentToCustomerAt
+                  ? `차주 ${shortDateTime(row.registrationSentToCustomerAt)} 보냄`
+                  : '차주 미발송'}
+              </span>
+            </span>
           </Row>
 
           <Row icon={<Phone size={14} />} label="접수 내용">
@@ -154,6 +216,13 @@ export default function InspectionDetail({
           )}
         </footer>
       </aside>
+
+      {assignOpen && (
+        <AssignDriverModal row={row} onClose={() => setAssignOpen(false)} onAssigned={onChanged} />
+      )}
+      {regOpen && (
+        <RegistrationModal row={row} onClose={() => setRegOpen(false)} onDone={onChanged} />
+      )}
     </>
   );
 }

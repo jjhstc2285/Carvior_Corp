@@ -35,6 +35,24 @@ export interface Inspection {
   requestType?: 'PURCHASE_ESCORT' | 'REMOTE_INSPECTION' | null;
   billingAmount?: number | null;
   cancelledBySelf?: boolean;
+
+  /** 명의이전 자동차등록증 — 올린 사진과, 누구에게 언제 보냈는지 */
+  transferredRegistrationUrl?: string | null;
+  registrationSentToDealerAt?: string | null;
+  registrationSentToCustomerAt?: string | null;
+}
+
+/** 이 건에 보낼 수 있는 평가사. 연락처는 저쪽이 안 보낸다. */
+export interface Driver {
+  id: string;
+  name: string;
+  tier: string | null;
+  /** 차가 있는 곳에서 몇 km. 좌표가 없으면 null */
+  km: number | null;
+  isActive: boolean;
+  /** 위치가 최근 것인지 — 오래된 위치로 거리를 믿으면 안 된다 */
+  locationFresh: boolean;
+  regionMatch: boolean;
 }
 
 /** 진행 단계 — 가로 네 칸으로 그린다. 취소는 단계가 아니라 끝이라서 여기 없다. */
