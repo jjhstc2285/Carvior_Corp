@@ -3,6 +3,7 @@ import { Copy, KeyRound, RotateCcw, Trash2, UserMinus, Users2, X } from 'lucide-
 import { api, ApiError } from '../lib/api';
 import { alertError, alertSuccess, askYesNo, confirmDanger } from '../lib/alert';
 import { useStore } from '../store';
+import { useAuth } from '../authStore';
 import { DEPARTMENTS, REFERRAL_TITLES, REFERRAL_TITLE_EMOJI, REFERRAL_TITLE_LABEL, type Employee } from '../types';
 import EmployeeAvatar from './EmployeeAvatar';
 import ReferralTitleBadge from './ReferralTitleBadge';
@@ -18,6 +19,9 @@ import ReferralTitleBadge from './ReferralTitleBadge';
  */
 export default function EmployeeSettings() {
   const { refresh } = useStore();
+  /* 카비어 운영자만 남을 운영자로 세울 수 있다 — 서버도 같은 걸 다시 본다 */
+  const { user } = useAuth();
+  const isOperator = user?.platformOperator === true;
   const [rows, setRows] = useState<Employee[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -123,6 +127,33 @@ export default function EmployeeSettings() {
       );
     } catch (e) {
       await alertError('지우지 못했습니다', e instanceof Error ? e.message : '');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  /**
+   * 카비어 운영자로 세우거나 내린다.
+   *
+   * 켤 때는 한 번 더 묻는다 — 그 순간부터 그 사람은 **남의 상사 자료**를 본다.
+   * 상사 안의 권한(관리자/직원)과는 축이 달라서, 같은 무게로 다루면 안 된다.
+   */
+  const toggleOperator = async (employee: Employee) => {
+    const on = !employee.platformOperator;
+    if (on) {
+      const ok = await askYesNo(
+        `${employee.name}님을 카비어 운영자로 세울까요?`,
+        '상사를 열고 닫을 수 있고, 모든 상사의 검차와 평가사 기록을 보게 됩니다.',
+      );
+      if (!ok) return;
+    }
+    setBusyId(employee.id);
+    try {
+      await api(`/employees/${employee.id}/platform-operator`, { method: 'PATCH', body: { on } });
+      await refresh();
+      await load();
+    } catch (e) {
+      void alertError('바꾸지 못했습니다', e instanceof ApiError ? e.message : '');
     } finally {
       setBusyId(null);
     }
@@ -374,7 +405,40 @@ export default function EmployeeSettings() {
                         </span>
                       )}
                     </td>
-                    <td className="px-3 py-2 text-xs">{e.role === 'ADMIN' ? '관리자' : '직원'}</td>
+                    <td className="px-3 py-2 text-xs">
+                      {e.role === 'ADMIN' ? '관리자' : '직원'}
+                      {/*
+                        카비어 운영자 표시.
+
+                        세우고 내리는 건 이미 운영자인 사람만 — 그래서 남들에게는 글자만
+                        보이고 누를 수 없다. 숨기지 않는 이유는, 누가 남의 상사를 볼 수
+                        있는지는 그 상사 사람들도 알아야 하기 때문이다.
+                      */}
+                      {isOperator ? (
+                        <button
+                          onClick={() => void toggleOperator(e)}
+                          disabled={busyId === e.id}
+                          title={
+                            e.platformOperator
+                              ? '카비어 운영자에서 내립니다 — 남의 상사를 못 보게 됩니다'
+                              : '카비어 운영자로 세웁니다 — 전 상사를 가로질러 보게 됩니다'
+                          }
+                          className={`ml-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold disabled:opacity-50 ${
+                            e.platformOperator
+                              ? 'bg-indigo-600 text-white hover:bg-indigo-500'
+                              : 'bg-slate-100 text-slate-400 hover:bg-slate-200'
+                          }`}
+                        >
+                          카비어
+                        </button>
+                      ) : (
+                        e.platformOperator && (
+                          <span className="ml-1 rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-600">
+                            카비어
+                          </span>
+                        )
+                      )}
+                    </td>
                     <td className="px-3 py-2 text-right">
                       {/*
                         비밀번호 재발급 — 아이디로 들어오는 사람에게만.

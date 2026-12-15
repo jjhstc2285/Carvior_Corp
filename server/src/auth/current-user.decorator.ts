@@ -17,6 +17,14 @@ export interface AuthUser {
    * 모델별 스코핑이 끝나기 전까지 상사를 늘리지 말 것.
    */
   tenantId: number;
+
+  /**
+   * 카비어 운영자인가 — 상사를 열고 닫고, 전 상사를 가로질러 본다.
+   *
+   * ⚠ role 과 **다른 축**이다. 상사 대표님도 Role.ADMIN 이지만 이 표시는 없다.
+   *   역할로 가리면 2번 상사 대표님이 3번 상사를 열 수 있다.
+   */
+  platformOperator: boolean;
 }
 
 /** 컨트롤러에서 @CurrentUser() user: AuthUser 로 로그인한 직원을 받는다. */

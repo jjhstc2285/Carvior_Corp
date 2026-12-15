@@ -17,6 +17,17 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 interface TenantStore {
   /** null 이면 "아직 누군지 모른다"(로그인 전). 상사 DB 를 쓰려 하면 그때 막힌다. */
   tenantId: number | null;
+  /**
+   * 이 요청이 카비어 운영자인가.
+   *
+   * 왜 여기 싣나 — 이 값은 **토큰에 없다.** 사람 줄(Employee.platformOperator)에서
+   * 읽어야 하는데, 그 읽기를 하는 가드(jwt.strategy)는 미들웨어보다 뒤에 돈다.
+   * 그래서 미들웨어가 자리만 비워 두고(false), 가드가 읽고 나서 채운다.
+   *
+   * 서비스마다 AuthUser 를 인자로 받게 고치는 길도 있었지만, 같은 일을 하는 길이
+   * 하나 더 생길 때 인자 넘기는 걸 잊는다 — 문맥에 실어 두면 안 잊는다.
+   */
+  platformOperator: boolean;
 }
 
 const storage = new AsyncLocalStorage<TenantStore>();
@@ -37,7 +48,30 @@ export const PLATFORM_TENANT_ID = 1;
 
 /** 이 요청(또는 작업)을 주어진 상사 것으로 치고 fn 을 돌린다. */
 export function runForTenant<T>(tenantId: number | null, fn: () => T): T {
-  return storage.run({ tenantId }, fn);
+  return storage.run({ tenantId, platformOperator: false }, fn);
+}
+
+/**
+ * 사람 토큰 없이 카비어 운영자로 도는 자리 — carvior-back 이 서버끼리 아는 열쇠로
+ * 넘겨 주는 길(internal.controller)이 여기 해당한다. 그쪽은 이미 대시보드 관리자
+ * 세션을 확인하고 넘기므로, 사람 줄을 다시 볼 수가 없다(biz 에 가입한 사람이 아니다).
+ */
+export function runAsPlatformOperator<T>(tenantId: number | null, fn: () => T): T {
+  return storage.run({ tenantId, platformOperator: true }, fn);
+}
+
+/**
+ * 가드가 사람 줄을 읽고 나서 채운다. 켜기만 하고 끄지는 않는다 —
+ * 끄는 길을 열어 두면 요청 중간에 누가 내려 버리는 수가 생긴다.
+ */
+export function markPlatformOperator(): void {
+  const store = storage.getStore();
+  if (store) store.platformOperator = true;
+}
+
+/** 이 요청이 카비어 운영자인가. 문맥이 없으면(요청 밖) 아니다. */
+export function isPlatformOperator(): boolean {
+  return storage.getStore()?.platformOperator === true;
 }
 
 /** 지금 문맥의 상사. 문맥 자체가 없으면(요청 밖) null. */

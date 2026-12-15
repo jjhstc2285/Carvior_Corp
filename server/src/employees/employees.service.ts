@@ -1,11 +1,11 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Role } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import { makeTempPassword } from '../auth/temp-password';
 import { ControlPrismaService } from '../prisma/control-prisma.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
-import { requireTenantId } from '../tenants/tenant-context';
+import { isPlatformOperator, requireTenantId } from '../tenants/tenant-context';
 import type { CreateEmployeeDto, UpdateEmployeeDto } from './dto/employee.dto';
 
 /**
@@ -73,6 +73,8 @@ export class EmployeesService {
     phones: { select: { number: true }, orderBy: { sortOrder: 'asc' as const } },
     // 화면에는 아이디를 안 주고 '있는가'만 준다(toView 에서 떨군다).
     loginId: true,
+    // 카비어 운영자인가 — 누가 남의 상사를 볼 수 있는지는 상사 사람들도 봐야 한다
+    platformOperator: true,
   };
 
   private toView(row: {
@@ -88,6 +90,7 @@ export class EmployeesService {
     referralTitle: string;
     phones: { number: string }[];
     loginId: string | null;
+    platformOperator: boolean;
   }): EmployeeView {
     const { loginId, ...rest } = row;
     return {
@@ -96,6 +99,42 @@ export class EmployeesService {
       phones: row.phones.map((p) => p.number),
       hasLoginId: Boolean(loginId),
     };
+  }
+
+  /**
+   * 카비어 운영자로 세우거나 내린다.
+   *
+   * ⚠ **Role.ADMIN 으로는 못 하는 일이다.** 상사마다 대표님이 ADMIN 이라, 역할로 열어
+   *   두면 2번 상사 대표님이 스스로를 운영자로 세우고 남의 상사를 들여다본다.
+   *   이미 운영자인 사람만 세울 수 있다 — 그래서 일반 직원 수정(update)과 길을 나눴다.
+   *
+   * 마지막 한 명은 못 내린다. 내리고 나면 상사를 열 수 있는 사람이 아무도 없고,
+   * 되돌릴 화면도 같이 사라진다(그 화면을 운영자만 보기 때문이다).
+   */
+  async setPlatformOperator(id: string, on: boolean): Promise<EmployeeView> {
+    if (!isPlatformOperator()) {
+      throw new ForbiddenException('카비어 운영자만 쓸 수 있는 기능입니다.');
+    }
+    await this.assertExists(id);
+
+    if (!on) {
+      const left = await this.prisma.employee.count({
+        where: { platformOperator: true, active: true, id: { not: id } },
+      });
+      if (left === 0) {
+        throw new BadRequestException(
+          '마지막 카비어 운영자입니다. 내리면 상사를 열 수 있는 사람이 아무도 없게 됩니다.',
+        );
+      }
+    }
+
+    const row = await this.prisma.employee.update({
+      where: { id },
+      data: { platformOperator: on },
+      select: this.select,
+    });
+    await this.invalidate();
+    return this.toView(row);
   }
 
   /**

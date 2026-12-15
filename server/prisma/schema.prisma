@@ -148,6 +148,16 @@ model Employee {
   tenantId Int    @default(1)
   tenant   Tenant @relation(fields: [tenantId], references: [id])
 
+  /// 카비어 운영자인가 — 상사를 열고 닫고, 전 상사를 가로질러 본다.
+  ///
+  /// 전에는 "1번 상사의 관리자"가 곧 카비어 운영자였다. 그런데 1번은 애니원모터스다.
+  /// 둘이 같은 줄이라, 카비어에 전체보기를 주면 애니원모터스가 남의 상사 검차와
+  /// 평가사 클레임을 같이 보게 된다 — 그래서 사람 줄에 표시를 따로 단다.
+  ///
+  /// ⚠ 이 표시는 **상사 안에 있는 권한이 아니다.** 켜 주면 그 사람은 남의 상사 자료를
+  ///   본다. 상사 대표님(Role.ADMIN)과는 다른 축이라 역할로 대신할 수 없다.
+  platformOperator Boolean @default(false)
+
   // 로그인 수단 — 소셜은 provider+providerId, 관리자 계정은 loginId+passwordHash
   provider     AuthProvider?
   providerId   String?

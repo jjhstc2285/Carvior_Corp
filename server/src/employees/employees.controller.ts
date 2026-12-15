@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, ParseBoolPipe, Patch, Post, Query } from '@nestjs/common';
 import { Role } from '@prisma/client';
 import { EmployeesService } from './employees.service';
-import { CreateEmployeeDto, UpdateEmployeeDto, UpdateStatusDto } from './dto/employee.dto';
+import { CreateEmployeeDto, SetPlatformOperatorDto, UpdateEmployeeDto, UpdateStatusDto } from './dto/employee.dto';
 import { CurrentUser, type AuthUser } from '../auth/current-user.decorator';
 import { Roles } from '../auth/roles.decorator';
 
@@ -75,5 +75,17 @@ export class EmployeesController {
   @Delete(':id/hard')
   hardRemove(@Param('id') id: string) {
     return this.employees.hardRemove(id);
+  }
+
+  /**
+   * 카비어 운영자로 세우거나 내린다 — **이미 운영자인 사람만**.
+   *
+   * @Roles(Role.ADMIN) 이 붙어 있지만 그것만으로는 모자라서 서비스에서 한 번 더 본다.
+   * 상사마다 대표님이 ADMIN 이라, 역할만 보면 남의 상사 대표님이 스스로를 세운다.
+   */
+  @Roles(Role.ADMIN)
+  @Patch(':id/platform-operator')
+  setPlatformOperator(@Param('id') id: string, @Body() dto: SetPlatformOperatorDto) {
+    return this.employees.setPlatformOperator(id, dto.on);
   }
 }

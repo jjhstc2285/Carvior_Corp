@@ -29,7 +29,16 @@ export interface AuthUser {
      */
     logoUrl?: string | null;
     coverUrl?: string | null;
-  };
+  } | null;
+
+  /**
+   * 카비어 운영자인가 — 상사 개설 신청함을 보여 줄지 가른다.
+   *
+   * 전에는 "1번 상사의 관리자"로 갈랐는데 1번은 애니원모터스다. 둘이 같은 줄이라,
+   * 카비어에 전체보기를 주면 애니원이 남의 상사 자료를 같이 보게 된다 —
+   * 사람 줄의 표시로 바꿨다. 옛 세션에는 없으므로 선택이다(없으면 아니다).
+   */
+  platformOperator?: boolean;
 }
 
 interface LoginResponse {

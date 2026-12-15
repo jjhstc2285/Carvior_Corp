@@ -91,3 +91,9 @@ export class UpdateStatusDto {
   @IsOptional() @IsString() @MaxLength(8) emoji?: string | null;
   @IsOptional() @IsString() @MaxLength(40) text?: string | null;
 }
+
+/** 카비어 운영자로 세우거나 내린다. 켜고 끄는 값 하나뿐이다. */
+export class SetPlatformOperatorDto {
+  @IsBoolean()
+  on!: boolean;
+}

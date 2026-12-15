@@ -33,6 +33,8 @@ export interface Employee {
    * 뿌릴 이유가 없다. 비밀번호 재발급 버튼을 보일지만 이 값으로 정한다.
    */
   hasLoginId?: boolean;
+  /** 카비어 운영자인가 — 상사를 열고 닫고, 전 상사를 가로질러 본다 */
+  platformOperator?: boolean;
 }
 
 /**

@@ -1,4 +1,5 @@
 import dayjs from 'dayjs';
+import { useAuth } from '../authStore';
 import ApprovalInbox from './ApprovalInbox';
 import SignupApprovals from './SignupApprovals';
 import OwnerSignupInbox from './OwnerSignupInbox';
@@ -11,6 +12,16 @@ import TelegramTestCard from './TelegramTestCard';
 import EmployeeSettings from './EmployeeSettings';
 
 export default function AdminView() {
+  /*
+    상사 개설 신청함은 카비어 운영자만 본다.
+
+    전에는 모든 관리자에게 보였다. 상사가 하나뿐일 때는 그게 곧 카비어였지만,
+    상사가 늘면 2번 상사 대표님 화면에도 남의 사업자등록증 목록이 뜬다.
+    서버가 거절하니 열리진 않지만, 보이는 것 자체가 "저게 뭔가"를 만든다.
+  */
+  const { user } = useAuth();
+  const isOperator = user?.platformOperator === true;
+
   return (
     <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
       <div className="mb-6">
@@ -32,8 +43,8 @@ export default function AdminView() {
         <SettlementApprovalInbox />
         <AttendanceRequestInbox />
         {/* 가입 승인은 대기 건이 있을 때만 나타난다 — 없으면 자리를 차지하지 않는다 */}
-        {/* 상사 개설 신청 — 승인 버튼은 없다. 데이터 분리가 끝나기 전엔 전화로 연다. */}
-        <OwnerSignupInbox />
+        {/* 상사 개설 신청 — 카비어 운영자만. 상사 대표님에게는 남의 신청서다. */}
+        {isOperator && <OwnerSignupInbox />}
         <SignupApprovals />
         <ApprovalInbox />
         {/* 공지가 안 오면 여기서 한 줄 보내 본다 — 실패는 로그에만 남아 한참 뒤에야 안다 */}

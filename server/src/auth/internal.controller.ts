@@ -15,7 +15,7 @@ import { AuthService } from './auth.service';
 import { ApproveOwnerSignupDto, RejectOwnerSignupDto } from './dto/signup.dto';
 import { InternalKeyGuard } from './internal-key.guard';
 import { Public } from './public.decorator';
-import { PLATFORM_TENANT_ID, runForTenant } from '../tenants/tenant-context';
+import { PLATFORM_TENANT_ID, runAsPlatformOperator } from '../tenants/tenant-context';
 
 /**
  * 카비어 어드민(대시보드)이 부르는 자리 — 상사 개설 신청을 보고 연다.
@@ -33,7 +33,7 @@ import { PLATFORM_TENANT_ID, runForTenant } from '../tenants/tenant-context';
  *    확인하고 나서 여기로 넘긴다 — 열쇠는 그 서버 안에만 있다.
  *
  * 상사 문맥 —
- *  토큰이 없으니 tid 도 없다. 그래서 runForTenant(PLATFORM_TENANT_ID) 로 직접 감싼다.
+ *  토큰이 없으니 tid 도 없다. 그래서 runAsPlatformOperator(PLATFORM_TENANT_ID) 로 직접 감싼다.
  *  감싸지 않으면 상사가 둘이 된 순간 "상사가 정해지지 않은 자리"로 터지고,
  *  하나뿐인 동안에는 우연히 되다가 둘째 상사를 여는 날 멈춘다 — 제일 나쁜 순서다.
  *  서비스 쪽 guardPlatformAdmin() 이 바로 이 값을 보므로 검사도 그대로 걸린다.
@@ -46,7 +46,7 @@ export class InternalOwnerSignupController {
 
   @Get()
   list(@Query('status') status?: SignupStatus) {
-    return runForTenant(PLATFORM_TENANT_ID, () => this.auth.listOwnerSignups(status));
+    return runAsPlatformOperator(PLATFORM_TENANT_ID, () => this.auth.listOwnerSignups(status));
   }
 
   /**
@@ -55,7 +55,7 @@ export class InternalOwnerSignupController {
    */
   @Get(':id/license')
   async license(@Param('id') id: string, @Res() res: Response) {
-    const file = await runForTenant(PLATFORM_TENANT_ID, () => this.auth.ownerSignupLicense(id));
+    const file = await runAsPlatformOperator(PLATFORM_TENANT_ID, () => this.auth.ownerSignupLicense(id));
     res.setHeader('Content-Type', file.contentType);
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('Content-Disposition', 'inline');
@@ -71,19 +71,19 @@ export class InternalOwnerSignupController {
   @Post(':id/approve')
   @HttpCode(200)
   approve(@Param('id') id: string, @Body() dto: ApproveOwnerSignupDto) {
-    return runForTenant(PLATFORM_TENANT_ID, () => this.auth.approveOwnerSignup(id, dto));
+    return runAsPlatformOperator(PLATFORM_TENANT_ID, () => this.auth.approveOwnerSignup(id, dto));
   }
 
   @Post(':id/reject')
   @HttpCode(200)
   reject(@Param('id') id: string, @Body() dto: RejectOwnerSignupDto) {
-    return runForTenant(PLATFORM_TENANT_ID, () => this.auth.rejectOwnerSignup(id, dto));
+    return runAsPlatformOperator(PLATFORM_TENANT_ID, () => this.auth.rejectOwnerSignup(id, dto));
   }
 
   /** 대표님 임시 비밀번호 재발급 — 승인이 중간에 끊겨 비밀번호를 못 받았을 때. */
   @Post(':id/reset-owner-password')
   @HttpCode(200)
   resetOwnerPassword(@Param('id') id: string) {
-    return runForTenant(PLATFORM_TENANT_ID, () => this.auth.resetOwnerPassword(id));
+    return runAsPlatformOperator(PLATFORM_TENANT_ID, () => this.auth.resetOwnerPassword(id));
   }
 }

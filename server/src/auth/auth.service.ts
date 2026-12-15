@@ -16,7 +16,7 @@ import { employeeListCacheKey } from '../employees/employees.service';
 import { RedisService } from '../redis/redis.service';
 import { StorageService } from '../storage/storage.service';
 import { TenantClientRegistry } from '../tenants/tenant-client.registry';
-import { PLATFORM_TENANT_ID, currentTenantId, requireTenantId, runForTenant } from '../tenants/tenant-context';
+import { currentTenantId, isPlatformOperator, requireTenantId, runForTenant } from '../tenants/tenant-context';
 import { TenantProvisionerService } from '../tenants/tenant-provisioner.service';
 import { TelegramService } from '../telegram/telegram.module';
 import { CarviorService, type CarviorUserLookup } from '../carvior/carvior.module';
@@ -58,6 +58,12 @@ export interface LoginResult {
     role: Role;
     provider: AuthProvider | null;
     linked: boolean;
+    /**
+     * 카비어 운영자인가 — 상사 개설 신청함·전체보기를 화면에서 가리는 데 쓴다.
+     *
+     * ⚠ 화면에서 가리는 건 안내지 자물쇠가 아니다. 서버가 같은 걸 다시 본다.
+     */
+    platformOperator: boolean;
     /**
      * 소속 상사와 켜져 있는 모듈.
      *
@@ -101,13 +107,18 @@ export class AuthService {
    *
    * @Roles(Role.ADMIN) 만으로는 모자라다. 상사마다 대표님이 ADMIN 이라서, 그대로 두면
    * 2번 상사 대표님이 상사 개설 신청함을 열어 남의 사업자등록증을 보고 3번 상사까지
-   * 열 수 있다. 역할이 아니라 **어느 상사인가**로 가르는 자리다.
+   * 열 수 있다.
+   *
+   * ⚠ 전에는 "1번 상사인가"로 갈랐다. 그런데 1번은 애니원모터스다 — 카비어 운영자와
+   *   한 상사를 같이 쓰고 있어서, 카비어에 전체보기를 주면 애니원이 남의 상사 검차와
+   *   평가사 클레임을 같이 보게 된다. 그래서 **사람 줄의 표시**로 바꿨다
+   *   (Employee.platformOperator).
    *
    * 컨트롤러가 아니라 서비스에서 막는 이유: 나중에 같은 일을 하는 길이 하나 더 생겨도
    * 여기를 지나가게 되어 있다. 데코레이터는 새 길에 붙이는 걸 잊는다.
    */
   private guardPlatformAdmin(): void {
-    if (currentTenantId() !== PLATFORM_TENANT_ID) {
+    if (!isPlatformOperator()) {
       throw new ForbiddenException('카비어 운영자만 쓸 수 있는 기능입니다.');
     }
   }
@@ -666,6 +677,7 @@ export class AuthService {
         role: employee.role,
         provider: employee.provider,
         linked: true,
+        platformOperator: employee.platformOperator,
         tenant: {
           id: tenant.id,
           code: tenant.code,
@@ -1068,6 +1080,7 @@ export class AuthService {
         role: true,
         provider: true,
         tenantId: true,
+        platformOperator: true,
         phones: { select: { number: true }, orderBy: { sortOrder: 'asc' } },
       },
     });
