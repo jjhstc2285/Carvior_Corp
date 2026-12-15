@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Check, FileImage, FileText, MapPin, Phone, StickyNote, User, UserPlus, X } from 'lucide-react';
+import { AlertTriangle, Check, FileImage, FileText, Loader2, MapPin, Phone, StickyNote, User, UserMinus, UserPlus, X } from 'lucide-react';
 import type { Inspection, LocalInfo } from './types';
-import { api } from '../../lib/api';
+import { api, ApiError } from '../../lib/api';
 import { STEPS, claimLabel, dateTimeParts, shortDateTime, statusTone, stepIndex, won } from './types';
 import AssignDriverModal from './AssignDriverModal';
 import RegistrationModal from './RegistrationModal';
@@ -36,6 +36,10 @@ export default function InspectionDetail({
   const [assignOpen, setAssignOpen] = useState(false);
   const [regOpen, setRegOpen] = useState(false);
   const [claimOpen, setClaimOpen] = useState(false);
+  /** 배정 초기화 — 한 번 더 묻는다. 누르면 그 평가사 일정에서 이 건이 사라진다. */
+  const [dropping, setDropping] = useState(false);
+  const [dropBusy, setDropBusy] = useState(false);
+  const [dropError, setDropError] = useState<string | null>(null);
   /** 끝났거나 취소된 건은 배정을 바꿀 수 없다 — 저쪽도 막는다 */
   const canAssign = isAdmin && row.status !== 'COMPLETED' && row.status !== 'CANCELLED';
   /*
@@ -67,6 +71,20 @@ export default function InspectionDetail({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
+
+  const unassign = async () => {
+    setDropBusy(true);
+    setDropError(null);
+    try {
+      await api(`/carvior/inspections/${row.id}/assign`, { method: 'DELETE' });
+      setDropping(false);
+      onChanged();
+    } catch (e) {
+      setDropError(e instanceof ApiError ? e.message : '떼지 못했습니다.');
+    } finally {
+      setDropBusy(false);
+    }
+  };
 
   const cancelled = row.status === 'CANCELLED';
   const at = stepIndex(row.status);
@@ -165,7 +183,55 @@ export default function InspectionDetail({
                   <UserPlus size={11} /> {row.assignedDriverName ? '바꾸기' : '배정하기'}
                 </button>
               )}
+              {/*
+                배정 초기화.
+
+                바꾸기만 있으면, 담당 지역에 고를 사람이 없거나 다 쉬는 중일 때 잘못 붙은
+                평가사를 떼지도 못한 채 그 사람이 오기를 기다리게 된다. 떼는 것과 붙이는
+                것은 따로여야 한다.
+              */}
+              {canAssign && row.assignedDriverName && (
+                <button
+                  onClick={() => { setDropping(true); setDropError(null); }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-white px-2 py-1 text-[11px] font-bold text-slate-500 ring-1 ring-slate-200 hover:text-rose-600 hover:ring-rose-200"
+                >
+                  <UserMinus size={11} /> 배정 초기화
+                </button>
+              )}
             </span>
+            {dropError && (
+              <span className="mt-1.5 block rounded-lg bg-rose-50 px-2.5 py-1.5 text-[11px] font-medium text-rose-700">
+                {dropError}
+              </span>
+            )}
+            {dropping && (
+              <span className="mt-2 block rounded-xl bg-slate-50 p-3">
+                <span className="block text-[11px] font-bold text-slate-700">
+                  {row.assignedDriverName} 평가사를 떼고 배정 대기로 돌릴까요?
+                </span>
+                <span className="mt-1 block text-[11px] leading-relaxed text-slate-500">
+                  그분 일정에서 이 건이 사라집니다. 자동으로 다른 분이 붙지는 않습니다 —
+                  <b className="text-slate-700"> 배정하기</b>로 직접 고르시거나, 카비어가 배정할 때까지 기다리시면 됩니다.
+                </span>
+                <span className="mt-2 flex gap-1.5">
+                  <button
+                    onClick={() => void unassign()}
+                    disabled={dropBusy}
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-rose-600 py-2 text-[11px] font-bold text-white hover:bg-rose-500 disabled:opacity-40"
+                  >
+                    {dropBusy && <Loader2 size={12} className="animate-spin" />}
+                    떼기
+                  </button>
+                  <button
+                    onClick={() => setDropping(false)}
+                    disabled={dropBusy}
+                    className="rounded-lg bg-white px-3 py-2 text-[11px] font-semibold text-slate-500 ring-1 ring-slate-200 disabled:opacity-40"
+                  >
+                    그만두기
+                  </button>
+                </span>
+              </span>
+            )}
           </Row>
 
           {/*

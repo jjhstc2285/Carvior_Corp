@@ -1047,6 +1047,16 @@ export class AuthService {
     });
   }
 
+  /**
+   * 새로고침했을 때 내 정보를 다시 읽는 길.
+   *
+   * ⚠ **로그인 응답과 같은 모양이어야 한다.** 전에는 여기서 tenant 를 빼먹었다.
+   *   그래서 로그인 직후에는 상호와 로고가 보이다가, 새로고침하는 순간(프론트가
+   *   이걸로 사람을 다시 세운다) tenant 가 통째로 없어져서 간판이 기본값으로
+   *   돌아갔다. 상사 설정에서 로고를 바꾼 뒤에도 마찬가지였다 — 바꾸고 나서
+   *   화면을 맞추려고 부르는 게 바로 이 길이라, 저장은 됐는데 화면만 그대로였다.
+   *   모듈 구성도 같이 날아가서 메뉴가 흔들릴 자리였다.
+   */
   async me(employeeId: string) {
     const employee = await this.prisma.employee.findUnique({
       where: { id: employeeId },
@@ -1057,10 +1067,33 @@ export class AuthService {
         department: true,
         role: true,
         provider: true,
+        tenantId: true,
         phones: { select: { number: true }, orderBy: { sortOrder: 'asc' } },
       },
     });
     if (!employee) throw new NotFoundException('계정을 찾을 수 없습니다.');
-    return { ...employee, phones: employee.phones.map((p) => p.number) };
+
+    const tenant = await this.control.tenant.findUnique({
+      where: { id: employee.tenantId },
+      select: { id: true, code: true, name: true, modules: true, logoUrl: true, coverUrl: true },
+    });
+
+    const { tenantId: _tenantId, ...rest } = employee;
+    return {
+      ...rest,
+      phones: employee.phones.map((p) => p.number),
+      linked: true,
+      // 상사 줄을 못 읽어도 내 정보는 돌려준다 — 간판만 기본값이 되지, 로그인이 풀리진 않는다
+      tenant: tenant
+        ? {
+            id: tenant.id,
+            code: tenant.code,
+            name: tenant.name,
+            modules: parseModules(tenant.modules),
+            logoUrl: tenant.logoUrl ?? null,
+            coverUrl: tenant.coverUrl ?? null,
+          }
+        : null,
+    };
   }
 }

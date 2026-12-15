@@ -594,6 +594,23 @@ export class CarviorService {
   }
 
   /**
+   * 배정 초기화 — 붙어 있는 평가사를 뗀다.
+   *
+   * 바꾸기만 있으면, 담당 지역에 고를 사람이 없거나 다 쉬는 중일 때 잘못 붙은
+   * 평가사를 떼지도 못한 채 그 사람이 오기를 기다리게 된다.
+   */
+  async unassignInspection(id: number): Promise<unknown> {
+    const c = await this.creds();
+    const res = await this.send(
+      'DELETE',
+      `/api/v1/partner-api/${c.partner}/inspections/${id}/assign`,
+      undefined,
+      c,
+    );
+    return res.json();
+  }
+
+  /**
    * 명의이전 자동차등록증 — 사진을 올리고 딜러·차주에게 보낸다.
    *
    * 사진은 선택이다. 이미 올려 둔 것이 있으면 사진 없이 나머지 대상에게만 보낼 수 있고,
@@ -730,7 +747,7 @@ export class CarviorService {
    * 오기 때문에 덮으면 화면에서 뭘 고쳐야 할지 알 수 없다.
    */
   private async send(
-    method: 'GET' | 'POST' | 'PATCH',
+    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
     path: string,
     body: unknown,
     creds: { partner: string; clientId: string; clientSecret: string },
@@ -992,6 +1009,18 @@ export class CarviorController {
     const driverName = (body?.driverName ?? '').trim();
     if (!driverId || !driverName) throw new BadRequestException('평가사를 골라 주세요.');
     return this.carvior.assignInspection(Number(id), driverId, driverName);
+  }
+
+  /**
+   * 배정 초기화 — 관리자만. 다시 배정 대기로 돌아간다.
+   *
+   * 자동배정을 다시 태우지는 않는다(저쪽도 안 태운다) — 방금 뗀 사람이 제일 가까우면
+   * 그대로 다시 붙어서 아무 일도 안 일어난 것으로 보인다.
+   */
+  @Roles(Role.ADMIN)
+  @Delete('inspections/:id/assign')
+  unassign(@Param('id') id: string) {
+    return this.carvior.unassignInspection(Number(id));
   }
 
   /** 명의이전 등록증 올리기·보내기 — 관리자만(문자는 건당 돈이 나간다). */
