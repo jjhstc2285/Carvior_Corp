@@ -12,7 +12,9 @@ interface UnionFree {
 const DISMISS_KEY = 'carvior-biz:inspection-promo-dismissed-at';
 
 /** 검차 신청은 카비어 본사이트에서 받는다 — 비즈에는 접수 화면이 없다. */
-const INSPECTION_URL = 'https://carvior.store/inspection';
+// 조합은 전부 딜러다 — 구매동행(/inspection)이 아니라 딜러 전용 출장검차로 보낸다.
+// 그쪽이라야 리포트가 차주가 아니라 딜러에게 온다.
+const INSPECTION_URL = 'https://carvior.store/dealer-inspection';
 
 /*
   조합임원 검차 선착순 안내.
