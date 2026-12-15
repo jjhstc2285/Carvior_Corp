@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, CalendarClock, CheckCircle2, FileText, List, Map as MapIcon, Plus, RefreshCw, Search, Clock } from 'lucide-react';
+import { AlertTriangle, CalendarClock, CheckCircle2, ChevronRight, FileText, List, Map as MapIcon, Plus, RefreshCw, Search, UserPlus, Clock } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import InspectionOrderModal from './InspectionOrderModal';
 import InspectionDetail from './InspectionDetail';
@@ -122,7 +122,8 @@ export default function InspectionModule({ role }: { role: 'EMPLOYEE' | 'ADMIN' 
   };
 
   return (
-    <div className="space-y-5">
+    // 여백은 화면마다 제각각이면 안 된다 — 홈·공지·차량과 같은 값을 쓴다
+    <div className="mx-auto max-w-[1400px] space-y-4 px-4 py-6 sm:px-6 sm:py-8">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold tracking-tight text-slate-900">검차 관리</h2>
@@ -269,6 +270,7 @@ export default function InspectionModule({ role }: { role: 'EMPLOYEE' | 'ADMIN' 
           total={rows.length}
           loading={loading}
           seen={seen}
+          isAdmin={isAdmin}
           onPick={setPicked}
           onOpenReport={openReport}
         />
@@ -336,12 +338,13 @@ function Tile({
  * 하면 손이 두 번 간다. 리포트만 따로 눌러 바로 열 수 있게 그 칸은 누르기를 가로챈다.
  */
 function InspectionTable({
-  rows, total, loading, seen, onPick, onOpenReport,
+  rows, total, loading, seen, isAdmin, onPick, onOpenReport,
 }: {
   rows: Inspection[];
   total: number;
   loading: boolean;
   seen: Set<number>;
+  isAdmin: boolean;
   onPick: (r: Inspection) => void;
   onOpenReport: (r: Inspection) => void;
 }) {
@@ -356,14 +359,15 @@ function InspectionTable({
             <th className="px-4 py-2.5">상태</th>
             <th className="px-4 py-2.5">평가사</th>
             <th className="px-4 py-2.5">리포트</th>
+            <th className="px-4 py-2.5 text-right">할 일</th>
           </tr>
         </thead>
         <tbody>
           {loading ? (
-            <tr><td colSpan={6} className="px-4 py-12 text-center text-slate-400">불러오는 중…</td></tr>
+            <tr><td colSpan={7} className="px-4 py-12 text-center text-slate-400">불러오는 중…</td></tr>
           ) : rows.length === 0 ? (
             <tr>
-              <td colSpan={6} className="px-4 py-12 text-center">
+              <td colSpan={7} className="px-4 py-12 text-center">
                 <p className="text-sm font-semibold text-slate-500">
                   {total === 0 ? '아직 맡기신 차가 없습니다.' : '조건에 맞는 건이 없습니다.'}
                 </p>
@@ -406,6 +410,24 @@ function InspectionTable({
                     </button>
                   ) : (
                     <span className="text-slate-300">-</span>
+                  )}
+                </td>
+                {/*
+                  할 일.
+
+                  배정·등록증·성능기록부를 서랍 안에만 두었더니, 행을 눌러 보지 않은
+                  사람에게는 아무것도 바뀌지 않은 화면이었다. 가장 자주 하는 것 하나를
+                  표에 꺼내 두고, 나머지는 "자세히"로 연다.
+                */}
+                <td className="px-4 py-3 text-right whitespace-nowrap">
+                  {isAdmin && !r.assignedDriverName && r.status !== 'CANCELLED' && r.status !== 'COMPLETED' ? (
+                    <span className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2 py-1 text-[11px] font-bold text-white">
+                      <UserPlus size={11} /> 배정
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-slate-400">
+                      자세히 <ChevronRight size={12} />
+                    </span>
                   )}
                 </td>
               </tr>
