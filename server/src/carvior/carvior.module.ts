@@ -19,6 +19,7 @@ import { CurrentUser, type AuthUser } from '../auth/current-user.decorator';
 import { ControlPrismaService } from '../prisma/control-prisma.service';
 import { TenantClientRegistry } from '../tenants/tenant-client.registry';
 import { currentTenantId } from '../tenants/tenant-context';
+import { decryptSecret } from '../common/secret.util';
 
 /**
  * 카비어(carvior.store) 파트너 API 연동.
@@ -247,9 +248,15 @@ export class CarviorService {
   /** 회원 조회용 내부 열쇠 — 계약·검차용 clientId/Secret 와는 다른 값이다. */
   private readonly lookupKey: string;
 
-  /** 받아둔 토큰과 만료 시각. 1시간짜리라 매번 새로 받으면 호출이 두 배가 된다. */
-  private token: string | null = null;
-  private tokenExpiresAt = 0;
+  /**
+   * 받아둔 토큰. 1시간짜리라 매번 새로 받으면 호출이 두 배가 된다.
+   *
+   * ⚠ **열쇠(clientId)마다 따로** 들고 있어야 한다. 전에는 전역 하나였는데, 상사마다
+   *   열쇠가 갈리는 지금 그대로 두면 상사 A 가 받아 둔 토큰으로 상사 B 의 요청을
+   *   보내게 된다 — 저쪽 가드는 토큰 주인과 경로의 상사가 같은지만 보므로, 그러면
+   *   B 의 경로에 A 토큰이 붙어 403 이 나거나(운 나쁘면) A 자료가 돌아온다.
+   */
+  private readonly tokens = new Map<string, { value: string; expiresAt: number }>();
 
   constructor(
     config: ConfigService,
@@ -263,47 +270,73 @@ export class CarviorService {
     this.lookupKey = config.get<string>('CARVIOR_LOOKUP_KEY', '').trim();
   }
 
-  /** 열쇠가 없으면 기능만 꺼둔다 — 없다고 서버가 안 뜨면 무관한 기능까지 같이 죽는다. */
+  /** .env 에 열쇠가 있는지 — 상사 줄에 열쇠가 없을 때 기댈 곳이 있는가. */
   get enabled(): boolean {
     return Boolean(this.clientId && this.clientSecret);
   }
 
   /**
-   * 지금 요청한 상사가 .env 의 파트너 계정 주인이 맞는지.
+   * 이 요청이 쓸 열쇠를 고른다 — **파트너 API 를 부르는 모든 자리가 여기를 지난다.**
    *
-   * ⚠ 이게 없으면 그대로 남의 자료다. CARVIOR_PARTNER·CLIENT_ID 는 .env 에 **한 벌뿐**인데
-   *   제품은 상사별이다. 2번 상사가 검차 현황을 열면 애니원이 맡긴 차가 그대로 보이고,
-   *   검차를 맡기면 애니원 발주사 코드로 접수돼 진단비가 애니원에 청구된다.
-   *
-   * 상사가 하나뿐이면 샐 곳이 없으므로 그냥 통과시킨다 — 애니원의 code 가 혹시
-   * CARVIOR_PARTNER 와 글자가 다르더라도 지금 돌아가는 매입 관리를 끊지 않기 위해서다.
-   * 상사가 둘이 되는 순간부터 글자가 정확히 같아야 한다.
-   *
-   * 제대로 고치려면 파트너 clientId/secret 을 Tenant 마다 들고 상사별로 토큰을 받아야
-   * 한다. 그 전까지는 막는 쪽이 맞다.
+   * 고르는 차례:
+   *   ① 상사 줄에 열쇠가 적혀 있으면 그것. (상사를 열 때 발급받아 넣는다)
+   *   ② 없으면 .env 열쇠 — 단, 그 상사가 .env 의 주인일 때만.
+   *      주인인지 보는 기준 두 가지: 상사 코드가 CARVIOR_PARTNER 와 같거나,
+   *      아직 상사가 하나뿐이거나. 뒤쪽은 애니원 호환용이다 — 애니원 code 가
+   *      CARVIOR_PARTNER 와 글자가 달라도 지금 도는 매입 관리를 끊지 않는다.
+   *   ③ 둘 다 아니면 **막는다.** 여기서 안 막으면 그 상사가 남의 검차 목록을 보고,
+   *      검차를 맡기면 남의 앞으로 진단비가 올라간다.
    */
-  private async assertTenantIsPartner(): Promise<void> {
-    if (this.tenants.singleTenant()) return;
-
+  private async creds(): Promise<{ partner: string; clientId: string; clientSecret: string }> {
     const tenantId = currentTenantId();
+
+    // 요청 밖(주기 작업 등)은 상사를 모른다 — .env 로만 돈다.
     if (tenantId == null) {
-      throw new ServiceUnavailableException('상사를 확인하지 못했습니다. 다시 로그인해 주세요.');
+      if (!this.enabled) throw this.notConfigured();
+      return { partner: this.partner, clientId: this.clientId, clientSecret: this.clientSecret };
     }
 
     const tenant = await this.control.tenant.findUnique({
       where: { id: tenantId },
-      select: { code: true, name: true },
+      select: { code: true, name: true, carviorClientId: true, carviorClientSecret: true },
     });
-    if (tenant?.code === this.partner) return;
 
-    this.logger.warn(
-      `카비어 검차 연동 거절 — 상사 ${tenant?.code ?? tenantId} 가 파트너(${this.partner}) 와 다릅니다.`,
-    );
+    if (tenant?.carviorClientId && tenant.carviorClientSecret) {
+      try {
+        return {
+          partner: tenant.code,
+          clientId: tenant.carviorClientId,
+          clientSecret: decryptSecret(tenant.carviorClientSecret),
+        };
+      } catch (e) {
+        // BIZ_SECRET_KEY 가 바뀌었거나 값이 상했다. 못 푼 걸 조용히 .env 로 넘기면
+        // 남의 열쇠로 부르게 되므로 여기서 멈춘다.
+        this.logger.error(`${tenant.code} 의 카비어 시크릿을 풀지 못했습니다: ${(e as Error).message}`);
+        throw new ServiceUnavailableException(
+          `${tenant.name} 의 카비어 열쇠를 읽지 못했습니다. 카비어 담당자에게 재발급을 요청해 주세요.`,
+        );
+      }
+    }
+
+    const ownsEnvKey = tenant?.code === this.partner || this.tenants.singleTenant();
+    if (ownsEnvKey) {
+      if (!this.enabled) throw this.notConfigured();
+      return { partner: this.partner, clientId: this.clientId, clientSecret: this.clientSecret };
+    }
+
+    this.logger.warn(`카비어 검차 거절 — 상사 ${tenant?.code ?? tenantId} 에 발급된 열쇠가 없습니다.`);
     throw new ServiceUnavailableException(
       `${tenant?.name ?? '이 상사'}는 아직 카비어 검차 연동이 열려 있지 않습니다. ` +
         '카비어 담당자에게 발주사 계정 개설을 요청해 주세요.',
     );
   }
+
+  private notConfigured(): ServiceUnavailableException {
+    return new ServiceUnavailableException(
+      '카비어 연동이 설정되지 않았습니다. 서버 .env의 CARVIOR_CLIENT_ID/SECRET을 확인해 주세요.',
+    );
+  }
+
 
   /**
    * 이 소셜 계정이 carvior.store 에 있는 사람인지 물어본다.
@@ -365,16 +398,9 @@ export class CarviorService {
   }
 
   async findContracts(): Promise<CarviorContract[]> {
-    if (!this.enabled) {
-      throw new ServiceUnavailableException(
-        '카비어 연동이 설정되지 않았습니다. 서버 .env의 CARVIOR_CLIENT_ID/SECRET을 확인해 주세요.',
-      );
-    }
-
-    await this.assertTenantIsPartner();
-
+    const c = await this.creds();
     // 토큰이 만료 직전이면 미리 새로 받는다. 401을 받고 나서 재시도하면 그만큼 느려진다.
-    const res = await this.get(`/api/v1/partner-api/${this.partner}/completed-contracts`);
+    const res = await this.get(`/api/v1/partner-api/${c.partner}/completed-contracts`, c);
     const body = (await res.json()) as { data?: CarviorContract[] };
     return body.data ?? [];
   }
@@ -405,18 +431,17 @@ export class CarviorService {
    * 관리자 알림톡까지. 우리는 보내고 결과만 받는다.
    */
   async requestInspection(order: InspectionOrder): Promise<InspectionOrderResult> {
-    this.assertEnabled();
-    await this.assertTenantIsPartner();
-    const res = await this.send('POST', `/api/v1/partner-api/${this.partner}/inspection-request`, order);
+    const c = await this.creds();
+    const res = await this.send('POST', `/api/v1/partner-api/${c.partner}/inspection-request`, order, c);
     return (await res.json()) as InspectionOrderResult;
   }
 
   /** 맡긴 검차들의 진행 상태. 리포트가 올라오면 reportUrl이 같이 온다. */
   async findInspections(limit = 100): Promise<CarviorInspection[]> {
-    this.assertEnabled();
-    await this.assertTenantIsPartner();
+    const c = await this.creds();
     const res = await this.get(
-      `/api/v1/partner-api/${this.partner}/inspections?limit=${encodeURIComponent(String(limit))}`,
+      `/api/v1/partner-api/${c.partner}/inspections?limit=${encodeURIComponent(String(limit))}`,
+      c,
     );
     const body = (await res.json()) as { data?: CarviorInspection[] };
     return body.data ?? [];
@@ -446,13 +471,6 @@ export class CarviorService {
     return this.publicGetOne(`${REQUEST_PATH}/available-slots`, { address, date });
   }
 
-  private assertEnabled(): void {
-    if (!this.enabled) {
-      throw new ServiceUnavailableException(
-        '카비어 연동이 설정되지 않았습니다. 서버 .env의 CARVIOR_CLIENT_ID/SECRET을 확인해 주세요.',
-      );
-    }
-  }
 
   /**
    * 열쇠 없이 부르는 공개 API.
@@ -502,8 +520,8 @@ export class CarviorService {
     }
   }
 
-  private async get(path: string): Promise<Response> {
-    return this.send('GET', path);
+  private async get(path: string, creds: { partner: string; clientId: string; clientSecret: string }): Promise<Response> {
+    return this.send('GET', path, undefined, creds);
   }
 
   /**
@@ -514,12 +532,17 @@ export class CarviorService {
    * 중입니다"·"희망 일시가 필요합니다"처럼 **사람이 읽고 고칠 수 있는 이유**가
    * 오기 때문에 덮으면 화면에서 뭘 고쳐야 할지 알 수 없다.
    */
-  private async send(method: 'GET' | 'POST', path: string, body?: unknown): Promise<Response> {
+  private async send(
+    method: 'GET' | 'POST',
+    path: string,
+    body: unknown,
+    creds: { partner: string; clientId: string; clientSecret: string },
+  ): Promise<Response> {
     const call = async () =>
       fetch(`${this.baseUrl}${path}`, {
         method,
         headers: {
-          Authorization: `Bearer ${await this.accessToken()}`,
+          Authorization: `Bearer ${await this.accessToken(creds)}`,
           ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -529,7 +552,7 @@ export class CarviorService {
     let res = await call();
     // 만료 시각을 넉넉히 잡아도 서버 시계가 어긋나면 401이 올 수 있다. 한 번은 새 토큰으로 다시 친다.
     if (res.status === 401) {
-      this.token = null;
+      this.tokens.delete(creds.clientId);
       res = await call();
     }
 
@@ -556,16 +579,18 @@ export class CarviorService {
     }
   }
 
-  private async accessToken(): Promise<string> {
-    if (this.token && Date.now() < this.tokenExpiresAt) return this.token;
+  private async accessToken(creds: { partner: string; clientId: string; clientSecret: string }): Promise<string> {
+    // 열쇠마다 따로 캐시한다 — 상사가 갈리면 토큰도 갈려야 한다.
+    const cached = this.tokens.get(creds.clientId);
+    if (cached && Date.now() < cached.expiresAt) return cached.value;
 
     const res = await fetch(`${this.baseUrl}${TOKEN_PATH}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
         grant_type: 'client_credentials',
-        client_id: this.clientId,
-        client_secret: this.clientSecret,
+        client_id: creds.clientId,
+        client_secret: creds.clientSecret,
       }),
     });
 
@@ -579,10 +604,12 @@ export class CarviorService {
       throw new ServiceUnavailableException('카비어 인증 응답에 토큰이 없습니다.');
     }
 
-    this.token = body.access_token;
     // 만료 1분 전에 새로 받는다 — 딱 맞춰 쓰면 요청이 오가는 사이에 만료될 수 있다.
-    this.tokenExpiresAt = Date.now() + Math.max((body.expires_in ?? 3600) - 60, 60) * 1000;
-    return this.token;
+    this.tokens.set(creds.clientId, {
+      value: body.access_token,
+      expiresAt: Date.now() + Math.max((body.expires_in ?? 3600) - 60, 60) * 1000,
+    });
+    return body.access_token;
   }
 }
 

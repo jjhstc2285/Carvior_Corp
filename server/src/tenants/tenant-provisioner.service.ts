@@ -5,7 +5,9 @@ import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { ConfigService } from '@nestjs/config';
 import { makeTempPassword } from '../auth/temp-password';
+import { encryptSecret, secretsEnabled } from '../common/secret.util';
 import { ControlPrismaService } from '../prisma/control-prisma.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { TenantClientRegistry } from './tenant-client.registry';
@@ -71,6 +73,7 @@ export class TenantProvisionerService {
     private readonly control: ControlPrismaService,
     private readonly prisma: PrismaService,
     private readonly registry: TenantClientRegistry,
+    private readonly config: ConfigService,
   ) {}
 
   async open(requestId: string, input: OpenShopInput, req: SignupFacts): Promise<OpenShopResult> {
@@ -134,7 +137,11 @@ export class TenantProvisionerService {
       name,
     });
 
-    // ⑥ 문을 연다 — 색인에 올리고(이게 없으면 로그인 때 어느 상사인지 못 찾는다),
+    // ⑥ 카비어 검차 열쇠를 받아 둔다. 실패해도 상사는 연다 — 출퇴근·상담은 검차와
+    //    상관없이 쓸 수 있어야 하고, 열쇠는 나중에 다시 받을 수 있다.
+    await this.issueCarviorKeys(tenant.id, code, name);
+
+    // ⑦ 문을 연다 — 색인에 올리고(이게 없으면 로그인 때 어느 상사인지 못 찾는다),
     //    상사를 active 로 바꾸고, 메모리 명단에도 반영한다.
     await this.control.loginDirectory.upsert({
       where: { authKey: `local:${loginId}` },
@@ -146,6 +153,100 @@ export class TenantProvisionerService {
 
     this.logger.log(`${tenant.id}번 상사 '${name}'(${code}) 열림 — 대표 아이디 ${loginId}`);
     return { tenantId: tenant.id, code, dbName, loginId, tempPassword: owner.created ? tempPassword : null };
+  }
+
+  /**
+   * 이 상사 몫의 카비어 파트너 열쇠를 받아 Tenant 줄에 적는다.
+   *
+   * 왜 상사를 열 때 하나 — .env 의 CARVIOR_CLIENT_ID 는 한 벌뿐이다. 그대로 두면
+   * 두 번째 상사가 첫 상사의 열쇠로 카비어를 부르게 되어서, 남의 검차 목록이 보이고
+   * 진단비가 남의 앞으로 올라간다. 사람이 손으로 발급받아 .env 를 고치는 길은 애초에
+   * 막혀 있다(한 벌이라 고치는 순간 앞 상사가 끊긴다).
+   *
+   * 저쪽 발급 API 가 **발주사 계정(User company={코드})도 같이 만들어 준다.** 그게
+   * 없으면 접수는 저장되는데 자동배정·평가사 알림이 조용히 건너뛰어진다.
+   *
+   * 실패해도 던지지 않는다 — 상사를 여는 다섯 단계를 이미 지난 뒤라, 여기서 던지면
+   * "DB 도 계정도 다 만들어졌는데 안 열린 상사" 가 남는다. 다시 누르면 여기만 다시 한다.
+   */
+  private async issueCarviorKeys(tenantId: number, code: string, name: string): Promise<void> {
+    const adminKey = this.config.get<string>('CARVIOR_PARTNER_ADMIN_KEY', '').trim();
+    const baseUrl = this.config.get<string>('CARVIOR_BASE_URL', 'https://carvior.store');
+
+    if (!adminKey) {
+      this.logger.warn(
+        `${code}: CARVIOR_PARTNER_ADMIN_KEY 가 없어 검차 열쇠를 못 받았습니다. ` +
+          '이 상사는 검차 메뉴가 "연동이 열려 있지 않습니다" 로 막힙니다.',
+      );
+      return;
+    }
+    if (!secretsEnabled()) {
+      this.logger.warn(`${code}: BIZ_SECRET_KEY 가 없어 받은 시크릿을 저장할 수 없습니다.`);
+      return;
+    }
+
+    const already = await this.control.tenant.findUnique({
+      where: { id: tenantId },
+      select: { carviorClientId: true, carviorClientSecret: true },
+    });
+    if (already?.carviorClientId && already.carviorClientSecret) return;
+
+    try {
+      const issued = await this.callCarvior(baseUrl, adminKey, code, name);
+      await this.control.tenant.update({
+        where: { id: tenantId },
+        data: {
+          carviorClientId: issued.clientId,
+          carviorClientSecret: encryptSecret(issued.clientSecret),
+        },
+      });
+      this.logger.log(
+        `${code}: 카비어 검차 열쇠 발급 완료` +
+          (issued.partnerAccountReady ? '' : ' — ⚠ 발주사 계정이 없습니다(자동배정 안 됨)'),
+      );
+    } catch (e) {
+      this.logger.error(`${code}: 카비어 검차 열쇠를 받지 못했습니다 — ${(e as Error).message}`);
+    }
+  }
+
+  /**
+   * 발급을 친다. 이미 발급된 코드면(409) **재발급으로 돌린다.**
+   *
+   * 시크릿은 발급 응답에서 **한 번만** 나오고 저쪽은 해시만 갖는다. 그래서 "저쪽엔
+   * 있는데 우리에겐 없는" 상태는 재발급 말고 푸는 길이 없다 — 앞선 시도가 저장 직전에
+   * 끊긴 경우가 정확히 그 상태다.
+   */
+  private async callCarvior(
+    baseUrl: string,
+    adminKey: string,
+    code: string,
+    name: string,
+  ): Promise<{ clientId: string; clientSecret: string; partnerAccountReady?: boolean }> {
+    const headers = { 'Content-Type': 'application/json', 'x-internal-key': adminKey };
+    const timeout = AbortSignal.timeout(20_000);
+
+    const res = await fetch(`${baseUrl}/api/v1/partner-api/admin/clients`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ code, name }),
+      signal: timeout,
+    });
+    if (res.ok) {
+      return (await res.json()) as { clientId: string; clientSecret: string; partnerAccountReady?: boolean };
+    }
+    if (res.status !== 409) {
+      throw new Error(`발급 거절 ${res.status}: ${(await res.text()).slice(0, 200)}`);
+    }
+
+    const rotated = await fetch(`${baseUrl}/api/v1/partner-api/admin/clients/${code}/rotate`, {
+      method: 'POST',
+      headers,
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!rotated.ok) {
+      throw new Error(`재발급 거절 ${rotated.status}: ${(await rotated.text()).slice(0, 200)}`);
+    }
+    return (await rotated.json()) as { clientId: string; clientSecret: string };
   }
 
   /**

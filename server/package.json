@@ -21,7 +21,8 @@
     "migrate:tenants": "node scripts/migrate-all-tenants.js",
     "check:provision": "node scripts/check-tenant-provision.js",
     "backfill:login-index": "node scripts/backfill-login-index.js",
-    "modules": "node scripts/set-tenant-modules.js"
+    "modules": "node scripts/set-tenant-modules.js",
+    "carvior:keys": "node scripts/issue-carvior-keys.js"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1012.0",
