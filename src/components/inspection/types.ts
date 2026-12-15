@@ -42,6 +42,22 @@ export interface Inspection {
   transferredRegistrationUrl?: string | null;
   registrationSentToDealerAt?: string | null;
   registrationSentToCustomerAt?: string | null;
+
+  /** 전 상사 보기(카비어 운영자)에서만 붙는다 — 어느 상사 건인지 */
+  shopCode?: string;
+  shopName?: string;
+}
+
+/**
+ * 전 상사를 가로질러 받아 온 것.
+ *
+ * 열쇠를 아직 안 받은 상사가 섞여 있는 게 정상이라, 하나 실패했다고 전부 안 보여
+ * 주지 않는다. 대신 어디가 실패했는지 같이 와야 한다 — 조용히 빠지면
+ * "왜 저 상사만 없지"를 아무도 못 푼다.
+ */
+export interface AllOf<T> {
+  rows: T[];
+  failed: { code: string; name: string; reason: string }[];
 }
 
 /** 이 건에 보낼 수 있는 평가사. 연락처는 저쪽이 안 보낸다. */
@@ -172,6 +188,8 @@ export interface Review {
   rating: number;
   comment: string | null;
   createdAt: string;
+  shopCode?: string;
+  shopName?: string;
 }
 
 /** 과진단·오진단 같은 문제 제기. 우리 DB 에만 있다. */
@@ -185,6 +203,8 @@ export interface Claim {
   note: string;
   createdAt: string;
   createdBy?: { name: string; position: string } | null;
+  shopCode?: string;
+  shopName?: string;
 }
 
 /** 우리 건에서 빼 둔 평가사. */
@@ -195,6 +215,8 @@ export interface Excluded {
   reason: string;
   createdAt: string;
   createdBy?: { name: string } | null;
+  shopCode?: string;
+  shopName?: string;
 }
 
 /** 문제 제기 종류 — 글자는 한 곳에서만 정한다. */

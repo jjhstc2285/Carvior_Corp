@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, CalendarClock, CheckCircle2, ChevronRight, FileText, List, Map as MapIcon, Plus, RefreshCw, Search, UserPlus, Users, Clock } from 'lucide-react';
+import { AlertTriangle, Building2, CalendarClock, CheckCircle2, ChevronRight, FileText, List, Map as MapIcon, Plus, RefreshCw, Search, UserPlus, Users, Clock } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
 import InspectionOrderModal from './InspectionOrderModal';
 import InspectionDetail from './InspectionDetail';
 import InspectionMap, { type MapPin } from './InspectionMap';
 import DriverRecord from './DriverRecord';
-import type { Claim, Excluded, Inspection, Review } from './types';
+import type { AllOf, Claim, Excluded, Inspection, Review } from './types';
 import {
   markSeen,
   readSeen,
@@ -89,6 +89,21 @@ export default function InspectionModule({ role }: { role: 'EMPLOYEE' | 'ADMIN' 
   const [reviews, setReviews] = useState<Review[]>([]);
   const [excluded, setExcluded] = useState<Excluded[]>([]);
   /*
+    전 상사 보기 — 카비어 운영자만.
+
+    왜 상사 계정으로 가르지 않았나. 카비어 운영자가 쓰는 상사는 1번인데 1번은
+    애니원모터스다. 상사로 가르면 애니원이 남의 상사를 같이 본다 — 사람 줄의
+    표시로 가른다(Employee.platformOperator). 서버가 같은 것을 다시 본다.
+  */
+  const [canSeeAll, setCanSeeAll] = useState(false);
+  const [allMode, setAllMode] = useState(false);
+  /** 열쇠를 아직 안 받은 상사 등 — 왜 안 보이는지 적어 둔다 */
+  const [missed, setMissed] = useState<{ code: string; name: string; reason: string }[]>([]);
+
+  useEffect(() => {
+    api<{ all: boolean }>('/carvior/scope').then(r => setCanSeeAll(r.all === true), () => setCanSeeAll(false));
+  }, []);
+  /*
     어느 발주사 코드로 보고 있는가.
 
     상사 줄에 카비어 열쇠가 없으면 .env 열쇠로 떨어지는데, 그때 보이는 것은 **.env
@@ -105,8 +120,16 @@ export default function InspectionModule({ role }: { role: 'EMPLOYEE' | 'ADMIN' 
   const load = useCallback(async () => {
     setLoading(true);
     try {
+      if (allMode) {
+        const all = await api<AllOf<Inspection>>('/carvior/all/inspections?limit=200');
+        setRows(Array.isArray(all?.rows) ? all.rows : []);
+        setMissed(all?.failed ?? []);
+        setBlocked(null);
+        return;
+      }
       const data = await api<Inspection[]>('/carvior/inspections?limit=200');
       setRows(Array.isArray(data) ? data : []);
+      setMissed([]);
       setBlocked(null);
     } catch (e) {
       setRows([]);
@@ -114,18 +137,21 @@ export default function InspectionModule({ role }: { role: 'EMPLOYEE' | 'ADMIN' 
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [allMode]);
 
   const loadRecord = useCallback(async () => {
+    const at = allMode ? '/carvior/all' : '/carvior';
+    const pick = <T,>(got: unknown): T[] =>
+      Array.isArray(got) ? (got as T[]) : Array.isArray((got as AllOf<T>)?.rows) ? (got as AllOf<T>).rows : [];
     const [c, v, e] = await Promise.all([
-      api<Claim[]>('/carvior/claims').catch(() => [] as Claim[]),
-      api<Review[]>('/carvior/reviews').catch(() => [] as Review[]),
-      api<Excluded[]>('/carvior/excluded-drivers').catch(() => [] as Excluded[]),
+      api<unknown>(`${at}/claims`).catch(() => []),
+      api<unknown>(`${at}/reviews`).catch(() => []),
+      api<unknown>(`${at}/excluded-drivers`).catch(() => []),
     ]);
-    setClaims(c);
-    setReviews(v);
-    setExcluded(e);
-  }, []);
+    setClaims(pick<Claim>(c));
+    setReviews(pick<Review>(v));
+    setExcluded(pick<Excluded>(e));
+  }, [allMode]);
 
   useEffect(() => { void load(); void loadRecord(); }, [load, loadRecord]);
 
@@ -212,6 +238,13 @@ export default function InspectionModule({ role }: { role: 'EMPLOYEE' | 'ADMIN' 
         </div>
       </div>
 
+      {allMode && missed.length > 0 && (
+        <p className="rounded-xl bg-amber-50 px-4 py-3 text-[11px] leading-relaxed text-amber-800">
+          <b>{missed.map(m => m.name).join(', ')}</b> 는 못 받아 왔습니다 — {missed[0].reason}
+          <br />검차 열쇠를 아직 안 받은 상사일 수 있습니다. 그 상사 자료만 빠져 있고 나머지는 그대로입니다.
+        </p>
+      )}
+
       {blocked && (
         <p className="flex items-start gap-1.5 rounded-xl bg-amber-50 px-4 py-3 text-xs font-medium text-amber-800">
           <AlertTriangle size={14} className="mt-px shrink-0" />
@@ -283,7 +316,23 @@ export default function InspectionModule({ role }: { role: 'EMPLOYEE' | 'ADMIN' 
           ))}
         </div>
         {/* 목록 ↔ 지도 ↔ 평가사. 어디에 몰려 있는지도, 누가 어땠는지도 표로는 안 보인다. */}
-        <div className="ml-auto flex items-center gap-1 rounded-xl bg-white p-0.5 ring-1 ring-slate-200">
+        {/*
+          전 상사 보기 — 카비어 운영자에게만 뜬다.
+
+          켜면 남의 상사 건이 섞여 들어오므로 손을 쓰는 길은 전부 닫힌다(서랍이 읽기
+          전용이 된다). 안 닫으면 배정이 **내 상사 열쇠로** 나간다.
+        */}
+        {canSeeAll && (
+          <button
+            onClick={() => { setAllMode(v => !v); setPicked(null); }}
+            className={`ml-auto flex items-center gap-1 rounded-xl px-3 py-2 text-xs font-bold transition-colors ${
+              allMode ? 'bg-indigo-600 text-white' : 'bg-white text-slate-500 ring-1 ring-slate-200 hover:ring-indigo-300'
+            }`}
+          >
+            <Building2 size={13} /> {allMode ? '전 상사 보는 중' : '전 상사 보기'}
+          </button>
+        )}
+        <div className={`flex items-center gap-1 rounded-xl bg-white p-0.5 ring-1 ring-slate-200 ${canSeeAll ? '' : 'ml-auto'}`}>
           {VIEWS.map(v => (
             <button
               key={v.key}
@@ -313,7 +362,7 @@ export default function InspectionModule({ role }: { role: 'EMPLOYEE' | 'ADMIN' 
           claims={claims}
           reviews={reviews}
           excluded={excluded}
-          isAdmin={isAdmin}
+          isAdmin={isAdmin && !allMode}
           onChanged={() => void loadRecord()}
         />
       ) : view === 'map' ? (
@@ -338,7 +387,8 @@ export default function InspectionModule({ role }: { role: 'EMPLOYEE' | 'ADMIN' 
           total={rows.length}
           loading={loading}
           seen={seen}
-          isAdmin={isAdmin}
+          isAdmin={isAdmin && !allMode}
+          showShop={allMode}
           onPick={setPicked}
           onOpenReport={openReport}
         />
@@ -348,6 +398,8 @@ export default function InspectionModule({ role }: { role: 'EMPLOYEE' | 'ADMIN' 
         <InspectionDetail
           row={picked}
           role={role}
+          // 내 상사 건인지로 가른다 — 전 상사 보기에도 내 상사 건은 섞여 있다
+          readOnly={allMode && picked.shopCode !== who?.partner}
           onClose={() => setPicked(null)}
           onOpenReport={openReport}
           onChanged={() => void load()}
@@ -406,13 +458,15 @@ function Tile({
  * 하면 손이 두 번 간다. 리포트만 따로 눌러 바로 열 수 있게 그 칸은 누르기를 가로챈다.
  */
 function InspectionTable({
-  rows, total, loading, seen, isAdmin, onPick, onOpenReport,
+  rows, total, loading, seen, isAdmin, showShop, onPick, onOpenReport,
 }: {
   rows: Inspection[];
   total: number;
   loading: boolean;
   seen: Set<number>;
   isAdmin: boolean;
+  /** 전 상사 보기에서만 — 어느 상사 건인지 칸을 하나 더 둔다 */
+  showShop: boolean;
   onPick: (r: Inspection) => void;
   onOpenReport: (r: Inspection) => void;
 }) {
@@ -421,6 +475,7 @@ function InspectionTable({
       <table className="w-full min-w-[760px] text-left text-xs">
         <thead className="bg-slate-50/80 text-[11px] font-semibold text-slate-500">
           <tr>
+            {showShop && <th className="px-4 py-2.5">상사</th>}
             <th className="px-4 py-2.5">차량</th>
             <th className="px-4 py-2.5">방문 예정</th>
             <th className="px-4 py-2.5">장소</th>
@@ -432,10 +487,10 @@ function InspectionTable({
         </thead>
         <tbody>
           {loading ? (
-            <tr><td colSpan={7} className="px-4 py-12 text-center text-slate-400">불러오는 중…</td></tr>
+            <tr><td colSpan={showShop ? 8 : 7} className="px-4 py-12 text-center text-slate-400">불러오는 중…</td></tr>
           ) : rows.length === 0 ? (
             <tr>
-              <td colSpan={7} className="px-4 py-12 text-center">
+              <td colSpan={showShop ? 8 : 7} className="px-4 py-12 text-center">
                 <p className="text-sm font-semibold text-slate-500">
                   {total === 0 ? '아직 맡기신 차가 없습니다.' : '조건에 맞는 건이 없습니다.'}
                 </p>
@@ -453,6 +508,9 @@ function InspectionTable({
                 onClick={() => onPick(r)}
                 className="cursor-pointer border-t border-slate-100 hover:bg-indigo-50/40"
               >
+                {showShop && (
+                  <td className="px-4 py-3 text-[11px] font-semibold text-indigo-600">{r.shopName ?? '-'}</td>
+                )}
                 <td className="px-4 py-3">
                   <span className="block font-mono font-bold text-slate-800">{r.carNumber}</span>
                   <span className="block text-[11px] text-slate-400">{r.carModel || '-'}</span>

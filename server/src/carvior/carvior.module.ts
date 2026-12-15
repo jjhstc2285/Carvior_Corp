@@ -4,6 +4,7 @@ import {
   ConflictException,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   Param,
   Patch,
@@ -27,7 +28,7 @@ import { ControlPrismaService } from '../prisma/control-prisma.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.service';
 import { TenantClientRegistry } from '../tenants/tenant-client.registry';
-import { currentTenantId } from '../tenants/tenant-context';
+import { currentTenantId, isPlatformOperator, runForTenant } from '../tenants/tenant-context';
 import { decryptSecret } from '../common/secret.util';
 
 /**
@@ -317,6 +318,8 @@ export class CarviorService {
     config: ConfigService,
     private readonly control: ControlPrismaService,
     private readonly tenants: TenantClientRegistry,
+    // 전 상사 기록을 모을 때 상사 DB 를 직접 읽는다(문맥을 갈아 끼우면 연결도 따라간다)
+    private readonly prisma: PrismaService,
   ) {
     this.baseUrl = config.get<string>('CARVIOR_BASE_URL', 'https://carvior.store');
     this.partner = config.get<string>('CARVIOR_PARTNER', 'anyone-motors');
@@ -558,6 +561,78 @@ export class CarviorService {
   }
 
   /** 맡긴 검차들의 진행 상태. 리포트가 올라오면 reportUrl이 같이 온다. */
+  /**
+   * 전 상사를 가로질러 돈다 — **카비어 운영자만**.
+   *
+   * 상사마다 DB 가 갈려 있고 카비어 열쇠도 따로라, 한 번에 긁어 올 자리가 없다.
+   * 상사 수만큼 돈다. 지금은 몇 곳이라 괜찮지만, 수십 곳이 되면 한 번에 다 부르지
+   * 말고 화면에서 나눠 받아야 한다.
+   *
+   * 한 상사가 실패해도 나머지는 돌려준다. 열쇠를 아직 안 받은 상사가 섞여 있는 게
+   * 정상이라, 하나 때문에 전부 안 보이면 쓸 수가 없다 — 대신 어디가 실패했는지
+   * 같이 실어 보낸다. 조용히 빠지면 "왜 저 상사만 없지"를 아무도 못 푼다.
+   */
+  private async acrossTenants<T>(
+    fn: () => Promise<T[]>,
+  ): Promise<{ rows: (T & { shopCode: string; shopName: string })[]; failed: { code: string; name: string; reason: string }[] }> {
+    if (!isPlatformOperator()) {
+      throw new ForbiddenException('카비어 운영자만 전 상사를 볼 수 있습니다.');
+    }
+    const shops = await this.control.tenant.findMany({
+      where: { active: true },
+      select: { id: true, code: true, name: true },
+      orderBy: { id: 'asc' },
+    });
+
+    const rows: (T & { shopCode: string; shopName: string })[] = [];
+    const failed: { code: string; name: string; reason: string }[] = [];
+
+    const done = await Promise.all(
+      shops.map((t) =>
+        // 문맥을 그 상사로 갈아 끼우면 DB 연결도 카비어 열쇠도 같이 따라간다
+        runForTenant(t.id, fn).then(
+          (got) => ({ t, got, err: null as string | null }),
+          (e: unknown) => ({ t, got: [] as T[], err: e instanceof Error ? e.message : '알 수 없는 까닭' }),
+        ),
+      ),
+    );
+    for (const { t, got, err } of done) {
+      if (err) failed.push({ code: t.code, name: t.name, reason: err });
+      for (const r of got) rows.push({ ...r, shopCode: t.code, shopName: t.name });
+    }
+    return { rows, failed };
+  }
+
+  /** 전 상사 검차 — 카비어 운영자만. */
+  async findAllInspections(limit = 100) {
+    return this.acrossTenants(() => this.findInspections(limit));
+  }
+
+  /** 전 상사 평가사 기록 — 우리 DB 에 적은 문제 제기. 카비어 운영자만. */
+  async findAllClaims() {
+    return this.acrossTenants(() =>
+      this.prisma.inspectionClaim.findMany({
+        orderBy: { createdAt: 'desc' },
+        include: { createdBy: { select: { name: true, position: true } } },
+      }),
+    );
+  }
+
+  /** 전 상사 고객 후기. 카비어 운영자만. */
+  async findAllReviews() {
+    return this.acrossTenants(() => this.findReviews());
+  }
+
+  /** 전 상사가 빼 둔 평가사. 카비어 운영자만. */
+  async findAllExcluded() {
+    return this.acrossTenants(() =>
+      this.prisma.excludedDriver.findMany({
+        orderBy: { createdAt: 'desc' },
+        include: { createdBy: { select: { name: true } } },
+      }),
+    );
+  }
+
   async findInspections(limit = 100): Promise<CarviorInspection[]> {
     const c = await this.creds();
     const res = await this.get(
@@ -1236,6 +1311,44 @@ export class CarviorController {
   async unexclude(@Param('driverId') driverId: string) {
     await this.prisma.excludedDriver.deleteMany({ where: { driverId } });
     return { ok: true };
+  }
+
+  /* ── 전 상사 보기 ────────────────────────────────────────────────────────────
+     카비어 운영자만 지나간다. 서비스가 다시 본다(acrossTenants) — 데코레이터만
+     믿으면 새 길을 낼 때 붙이는 걸 잊는다.
+
+     ⚠ @Roles(Role.ADMIN) 은 **모자란다.** 상사마다 대표님이 ADMIN 이라서,
+       역할만 보면 2번 상사 대표님이 남의 상사 검차를 본다.
+     ──────────────────────────────────────────────────────────────────────── */
+
+  /** 내가 전 상사를 볼 수 있는 사람인가 — 화면이 칸을 띄울지 가른다. */
+  @Get('scope')
+  scope() {
+    return { all: isPlatformOperator() };
+  }
+
+  @Roles(Role.ADMIN)
+  @Get('all/inspections')
+  allInspections(@Query('limit') limit?: string) {
+    return this.carvior.findAllInspections(Math.min(Math.max(Number(limit) || 100, 1), 500));
+  }
+
+  @Roles(Role.ADMIN)
+  @Get('all/claims')
+  allClaims() {
+    return this.carvior.findAllClaims();
+  }
+
+  @Roles(Role.ADMIN)
+  @Get('all/reviews')
+  allReviews() {
+    return this.carvior.findAllReviews();
+  }
+
+  @Roles(Role.ADMIN)
+  @Get('all/excluded-drivers')
+  allExcluded() {
+    return this.carvior.findAllExcluded();
   }
 }
 

@@ -21,18 +21,26 @@ import ClaimModal from './ClaimModal';
 export default function InspectionDetail({
   row,
   role,
+  readOnly = false,
   onClose,
   onOpenReport,
   onChanged,
 }: {
   row: Inspection;
   role: 'EMPLOYEE' | 'ADMIN';
+  /**
+   * 남의 상사 건을 보고 있는가(카비어 전 상사 보기).
+   *
+   * 손을 쓰는 길을 전부 닫는다. 안 닫으면 배정·등록증이 **내 상사 열쇠로** 나가고,
+   * 서류·클레임도 내 상사 DB 를 읽어서 남의 건에 빈칸이 뜬다.
+   */
+  readOnly?: boolean;
   onClose: () => void;
   onOpenReport: (row: Inspection) => void;
   /** 배정·등록증처럼 저쪽 자료를 바꾼 뒤 — 목록을 다시 받아 온다 */
   onChanged: () => void;
 }) {
-  const isAdmin = role === 'ADMIN';
+  const isAdmin = role === 'ADMIN' && !readOnly;
   const [assignOpen, setAssignOpen] = useState(false);
   const [regOpen, setRegOpen] = useState(false);
   const [claimOpen, setClaimOpen] = useState(false);
@@ -52,6 +60,12 @@ export default function InspectionDetail({
   const [localLoading, setLocalLoading] = useState(true);
 
   const loadLocal = useCallback(async () => {
+    // 남의 상사 건이면 묻지 않는다 — 물어 봐야 내 상사 DB 를 읽어서 빈칸만 나온다
+    if (readOnly) {
+      setLocal({ documents: [], orderedBy: null, claim: null });
+      setLocalLoading(false);
+      return;
+    }
     setLocalLoading(true);
     try {
       setLocal(await api<LocalInfo>(`/carvior/inspections/${row.id}/local`));
@@ -60,7 +74,7 @@ export default function InspectionDetail({
     } finally {
       setLocalLoading(false);
     }
-  }, [row.id]);
+  }, [row.id, readOnly]);
 
   useEffect(() => { void loadLocal(); }, [loadLocal]);
 
@@ -111,6 +125,12 @@ export default function InspectionDetail({
         </header>
 
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-5">
+          {readOnly && (
+            <p className="rounded-xl bg-indigo-50 px-4 py-2.5 text-[11px] leading-relaxed text-indigo-800">
+              <b>{row.shopName ?? '다른 상사'}</b> 건입니다 — 보기만 됩니다.
+              배정·등록증·서류는 그 상사에서 해야 합니다.
+            </p>
+          )}
           {/* 진행 단계 — 지금 어디쯤인지 한눈에. 취소된 건은 단계를 그리지 않는다. */}
           {cancelled ? (
             <p className="rounded-xl bg-slate-50 px-4 py-3 text-xs text-slate-500">
