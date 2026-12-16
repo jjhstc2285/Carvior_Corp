@@ -30,6 +30,14 @@ export const REALTIME_EVENT = {
    * 열려 있는 매입 관리 목록을 다시 받아야 한다는 신호다.
    */
   purchaseIntake: 'purchase:intake',
+  /**
+   * 카비어에 **우리 상사 앞으로** 새 검차가 접수됐다.
+   *
+   * 매입(purchase:intake)과 따로 두는 이유는 같다 — 읽을 거리가 아니라 열려 있는
+   * 검차 목록을 다시 받아야 한다는 신호다. 한 이름으로 묶으면 매입이 바뀔 때마다
+   * 검차 목록까지 다시 받는다.
+   */
+  inspectionNew: 'inspection:new',
 } as const;
 
 export type RealtimeEvent = (typeof REALTIME_EVENT)[keyof typeof REALTIME_EVENT];

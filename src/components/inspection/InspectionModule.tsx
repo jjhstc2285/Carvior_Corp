@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Building2, CalendarClock, CheckCircle2, ChevronRight, FileText, List, Map as MapIcon, Plus, RefreshCw, Search, UserPlus, Users, Clock } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
+import { SOCKET_EVENT, onSocketEvent } from '../../lib/socket';
 import InspectionOrderModal from './InspectionOrderModal';
 import InspectionDetail from './InspectionDetail';
 import InspectionMap, { type MapPin } from './InspectionMap';
@@ -154,6 +155,17 @@ export default function InspectionModule({ role }: { role: 'EMPLOYEE' | 'ADMIN' 
   }, [allMode]);
 
   useEffect(() => { void load(); void loadRecord(); }, [load, loadRecord]);
+
+  /*
+    카비어에 우리 상사 앞으로 새 건이 들어오면 바로 목록에 올린다.
+
+    전에는 새로고침해야 보였다 — 접수하고 "들어왔나" 보려고 F5 를 누르는 화면이었다.
+    알림(토스트)은 RealtimeToasts 가 따로 띄운다. 여기서는 목록만 다시 받는다.
+
+    평가사 기록(loadRecord)까지 다시 받지는 않는다. 갓 접수된 건은 아직 배정도
+    안 됐으므로 집계가 바뀔 일이 없다 — 접수가 몰릴 때 쓸데없이 두 번 부른다.
+  */
+  useEffect(() => onSocketEvent(SOCKET_EVENT.inspectionNew, () => void load()), [load]);
 
   /*
     목록을 다시 받아 오면 서랍이 보던 건도 새 값으로 바꿔 준다.

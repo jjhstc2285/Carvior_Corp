@@ -30,6 +30,8 @@ import { StorageService } from '../storage/storage.service';
 import { TenantClientRegistry } from '../tenants/tenant-client.registry';
 import { currentTenantId, isPlatformOperator, runForTenant } from '../tenants/tenant-context';
 import { decryptSecret } from '../common/secret.util';
+import { RealtimeModule } from '../realtime/realtime.module';
+import { InternalIntakeController } from './intake.controller';
 
 /**
  * 카비어(carvior.store) 파트너 API 연동.
@@ -1353,7 +1355,9 @@ export class CarviorController {
 }
 
 @Module({
-  controllers: [CarviorController],
+  // 신규 접수를 그 상사 화면에 띄우려면 소켓이 필요하다(intake.controller).
+  imports: [RealtimeModule],
+  controllers: [CarviorController, InternalIntakeController],
   providers: [CarviorService],
   // 매입 관리가 계약을 일괄로 끌어다 쓴다.
   exports: [CarviorService],

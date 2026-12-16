@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
-import { Bell, MessageSquare, X } from 'lucide-react';
+import { Bell, Car, MessageSquare, X } from 'lucide-react';
 import { SOCKET_EVENT, onSocketEvent } from '../lib/socket';
 
 interface Toast {
   id: number;
-  kind: 'notification' | 'chat';
+  kind: 'notification' | 'chat' | 'inspection';
   title: string;
   body: string;
 }
@@ -18,7 +18,13 @@ const MAX_STACK = 3;
  * 내용 자체는 알림 목록과 메시지 화면에 남으므로, 여기서는 놓치지 않게 눈에 띄게만 해준다.
  * 지금 보고 있지 않은 화면의 소식도 알 수 있게 앱 전체에 하나만 띄워둔다.
  */
-export default function RealtimeToasts({ onOpenChat }: { onOpenChat?: () => void }) {
+export default function RealtimeToasts({
+  onOpenChat,
+  onOpenInspection,
+}: {
+  onOpenChat?: () => void;
+  onOpenInspection?: () => void;
+}) {
   const [toasts, setToasts] = useState<Toast[]>([]);
 
   useEffect(() => {
@@ -42,9 +48,33 @@ export default function RealtimeToasts({ onOpenChat }: { onOpenChat?: () => void
       },
     );
 
+    /*
+      새 검차 접수 — 카비어에서 우리 상사 앞으로 들어온 건이다.
+
+      차량번호를 제목에 둔다. 토스트는 한 줄 읽고 마는 것이라, 맨 앞에 "무슨 차"가
+      없으면 눌러 들어가 보기 전에는 봐야 할 건인지 알 수 없다.
+    */
+    const offInspection = onSocketEvent<{
+      carNumber?: string;
+      carModel?: string;
+      preferredDateTime?: string;
+      unconfirmed?: boolean;
+    }>(SOCKET_EVENT.inspectionNew, payload => {
+      const car = (payload?.carNumber ?? '').trim();
+      const when = (payload?.preferredDateTime ?? '').trim();
+      push(
+        'inspection',
+        car && car !== '미정' ? `검차 접수 · ${car}` : '검차 접수',
+        [payload?.carModel?.trim(), payload?.unconfirmed ? '일정 미확정' : when]
+          .filter(Boolean)
+          .join(' · ') || '새 검차가 접수되었습니다.',
+      );
+    });
+
     return () => {
       offNotification();
       offChat();
+      offInspection();
     };
   }, []);
 
@@ -58,12 +88,27 @@ export default function RealtimeToasts({ onOpenChat }: { onOpenChat?: () => void
           key={t.id}
           className="flex items-start gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5 shadow-lg"
         >
-          <span className={`mt-0.5 shrink-0 ${t.kind === 'chat' ? 'text-indigo-500' : 'text-amber-500'}`}>
-            {t.kind === 'chat' ? <MessageSquare size={15} /> : <Bell size={15} />}
+          <span
+            className={`mt-0.5 shrink-0 ${
+              t.kind === 'chat'
+                ? 'text-indigo-500'
+                : t.kind === 'inspection'
+                  ? 'text-violet-500'
+                  : 'text-amber-500'
+            }`}
+          >
+            {t.kind === 'chat' ? (
+              <MessageSquare size={15} />
+            ) : t.kind === 'inspection' ? (
+              <Car size={15} />
+            ) : (
+              <Bell size={15} />
+            )}
           </span>
           <button
             onClick={() => {
               if (t.kind === 'chat') onOpenChat?.();
+              if (t.kind === 'inspection') onOpenInspection?.();
               setToasts(prev => prev.filter(x => x.id !== t.id));
             }}
             className="min-w-0 flex-1 text-left"

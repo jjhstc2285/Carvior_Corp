@@ -284,7 +284,7 @@ function AuthedApp({ role }: { role: Role }) {
       </div>
 
       {/* 어느 화면에 있어도 실시간 알림·메시지를 놓치지 않게 앱 전체에 하나만 띄운다 */}
-      <RealtimeToasts onOpenChat={() => setModule('chat')} />
+      <RealtimeToasts onOpenChat={() => setModule('chat')} onOpenInspection={() => setModule('inspection')} />
 
       {/*
         조합임원 검차 선착순 안내.

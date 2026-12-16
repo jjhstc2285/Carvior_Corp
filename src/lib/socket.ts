@@ -19,6 +19,8 @@ export const SOCKET_EVENT = {
   chatRead: 'chat:read',
   /** 매입 내역이 바뀌었다 — 카비어에서 자동으로 들어온 계약이 있다 */
   purchaseIntake: 'purchase:intake',
+  /** 카비어에 우리 상사 앞으로 새 검차가 접수됐다 */
+  inspectionNew: 'inspection:new',
 } as const;
 
 export type SocketEvent = (typeof SOCKET_EVENT)[keyof typeof SOCKET_EVENT];
