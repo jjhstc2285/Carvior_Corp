@@ -259,8 +259,22 @@ export class TenantProvisionerService {
   private async tenantRowFor(requestId: string, code: string, name: string, carviorCompany?: string) {
     const req = await this.control.ownerSignupRequest.findUnique({
       where: { id: requestId },
-      select: { tenantId: true },
+      select: { tenantId: true, bizNumber: true },
     });
+
+    /*
+      사업자등록번호를 상사 줄에 같이 적어 둔다.
+
+      소속을 맞추는 열쇠로 상호보다 이것이 먼저다(auth.service 의 joinWithCarviorProfile).
+      관리자가 따로 칠 칸을 만들지 않는 이유 — 신청서에 이미 받아 뒀고, 사람이 다시
+      치면 오타가 들어가서 맞출 수 있던 것까지 못 맞추게 된다.
+
+      숫자만 남긴다. 신청서에는 하이픈을 넣어 치신 분도 있고 아닌 분도 있어서,
+      그대로 두면 같은 번호가 두 가지 모양이 된다. 열 자리가 안 되면 안 적는다 —
+      덜 친 값을 적어 두면 엉뚱한 상사와 맞을 수 있다.
+    */
+    const digits = (req?.bizNumber ?? '').replace(/[^0-9]/g, '');
+    const bizNumber = digits.length >= 10 ? digits.slice(0, 20) : '';
 
     if (req?.tenantId != null) {
       const existing = await this.control.tenant.findUnique({ where: { id: req.tenantId } });
@@ -292,6 +306,7 @@ export class TenantProvisionerService {
             안 되고 화면에는 아무 문제가 없어서 알 길이 없다.
           */
           ...(carviorCompany?.trim() ? { carviorCompany: carviorCompany.trim() } : {}),
+          ...(bizNumber ? { carviorBizNumber: bizNumber } : {}),
         },
       });
     }
@@ -309,6 +324,7 @@ export class TenantProvisionerService {
         dbName: '',
         active: false,
         carviorCompany: carviorCompany?.trim() || null,
+        carviorBizNumber: bizNumber || null,
       },
     });
     const withDb = await this.control.tenant.update({

@@ -847,44 +847,61 @@ export class AuthService {
   ): Promise<LoginResult | SocialLoginApplied | null> {
     const dto = { providerId, name: fallbackName } as SocialLoginDto;
 
-    const company = (found.companyName ?? '').trim();
-    if (!company) return null;
-
     /*
-      상호를 깎아서 비교한다 — 글자 그대로 맞추면 안 된다.
+      소속을 가리는 열쇠가 둘이다 — 사업자등록번호가 먼저, 상호가 나중.
 
-      저쪽 상호는 딜러 신청하실 때 직접 치신 글자라, 같은 상사 분들끼리도 "애니원모터스",
-      "애니원 모터스", "(주)애니원모터스" 로 제각각이다. 그대로 비교하면 한 가지만 붙고
-      나머지는 "모르는 상사"가 되는데, 그게 조용한 실패라 아무도 모른다.
+      상호만 보던 때의 문제: 저쪽 상호는 딜러 신청하실 때 직접 치신 글자라, 같은 상사
+      분들끼리도 "애니원모터스", "애니원 모터스", "(주)애니원모터스" 로 제각각이다.
+      깎아서 비교해도 "애니원모터스 강남점" 처럼 적으신 분은 못 맞추는데, 그 실패가
+      조용하다 — 화면에는 "신청이 올라갔습니다" 만 뜨고 왜 자동으로 안 붙었는지
+      아무도 모른다. 사업자등록번호는 나라가 매긴 유일값이라 흔들리지 않는다.
 
       DB 에 조건을 거는 대신 전부 읽어다 코드에서 거른다. 상사 수가 많아야 수십이고,
       깎는 규칙을 SQL 로 옮기면 두 군데가 갈려서 한쪽만 고치는 날이 온다.
     */
-    const target = normalizeCompanyName(company);
-    if (!target) return null;
+    const digits = (found.businessNumber ?? '').replace(/[^0-9]/g, '');
+    // 열 자리가 안 되면 없는 것으로 본다 — 덜 친 값으로 맞추면 엉뚱한 상사에 붙는다.
+    const myBizNo = digits.length >= 10 ? digits : '';
+
+    const company = (found.companyName ?? '').trim();
+    const target = company ? normalizeCompanyName(company) : '';
+    // 둘 다 없으면 가릴 근거가 없다.
+    if (!myBizNo && !target) return null;
+
+    const shops = await this.control.tenant.findMany({
+      where: { active: true },
+      select: { id: true, name: true, carviorCompany: true, carviorBizNumber: true },
+    });
+    const bizNoOf = (t: { carviorBizNumber: string | null }) => (t.carviorBizNumber ?? '').replace(/[^0-9]/g, '');
+
+    // ① 사업자등록번호로 맞춰 본다.
+    let matched = myBizNo ? shops.filter((t) => bizNoOf(t) === myBizNo) : [];
 
     /*
-      carviorCompany 가 비어 있는 상사는 `name` 으로도 맞춰 본다.
-
-      carvior.store 계정 설정의 소속 칸은 등록된 상사 목록에서 고르게 되어 있는데,
-      그 목록은 carviorCompany 가 비어 있으면 **상사 이름을 대신 내보낸다**
-       (carvior-back 의 BizService.shopNames). 여기서 carviorCompany 있는 상사만 보면,
-      목록에 떠 있는데 고르면 안 되는 이름이 섞이게 된다 — 고르신 분께는
-      "소속으로 열려 있는 상사를 찾지 못했습니다" 만 뜨고, 왜 그런지 알 길이 없다.
-      목록이 내보낸 값은 전부 실제로 맞아야 한다.
+      ② 번호로 못 찾으면 상호로 맞춘다 — 번호를 안 적어 둔 상사가 아직 있다
+         (1번 상사처럼 신청서 없이 생긴 줄). 다만 **번호가 적혀 있는데 다른 번호인**
+         상사는 빼 둔다. 상호는 맞는데 번호가 다르다면 이름만 같은 다른 상사이거나
+         어느 한쪽을 잘못 적은 것이고, 어느 쪽이든 조용히 넣을 일은 아니다.
 
       carviorCompany 가 적혀 있으면 그것만 본다 — 상사가 직접 걸어 둔 값이 이름보다
       앞선다. 안 그러면 "애니원모터스" 로 걸어 둔 상사가 옛 이름으로도 열린다.
+
+      carviorCompany 가 비어 있는 상사를 `name` 으로도 맞추는 이유 — carvior.store
+      계정 설정의 소속 칸은 등록된 상사 목록에서 고르게 되어 있는데, 그 목록은
+      carviorCompany 가 비어 있으면 **상사 이름을 대신 내보낸다**(carvior-back 의
+      BizService.shopNames). 여기서 carviorCompany 있는 상사만 보면 목록에 떠 있는데
+      고르면 안 되는 이름이 섞인다 — 고르신 분께는 "소속으로 열려 있는 상사를 찾지
+      못했습니다" 만 뜨고, 왜 그런지 알 길이 없다. 목록이 내보낸 값은 전부 맞아야 한다.
     */
-    const shops = await this.control.tenant.findMany({
-      where: { active: true },
-      select: { id: true, name: true, carviorCompany: true },
-    });
-    const matched = shops.filter((t) =>
-      t.carviorCompany?.trim()
-        ? normalizeCompanyName(t.carviorCompany) === target
-        : normalizeCompanyName(t.name) === target,
-    );
+    if (!matched.length && target) {
+      matched = shops.filter((t) => {
+        const theirs = bizNoOf(t);
+        if (myBizNo && theirs && theirs !== myBizNo) return false;
+        return t.carviorCompany?.trim()
+          ? normalizeCompanyName(t.carviorCompany) === target
+          : normalizeCompanyName(t.name) === target;
+      });
+    }
 
     if (matched.length > 1) {
       /*
@@ -893,7 +910,7 @@ export class AuthService {
         카비어 운영자가 소속명을 고쳐 줘야 풀린다.
       */
       this.logger.warn(
-        `carvior 소속 '${company}' 에 상사가 둘 이상 걸려 있습니다(${matched
+        `carvior 소속 '${company || `사업자등록번호 ${myBizNo}`}' 에 상사가 둘 이상 걸려 있습니다(${matched
           .map((t) => t.name)
           .join(', ')}). 자동 가입을 건너뜁니다.`,
       );

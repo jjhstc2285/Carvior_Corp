@@ -282,8 +282,13 @@ export interface CarviorUserLookup {
   userId?: number;
   name?: string;
   phone?: string;
-  /** 딜러 신청 때 적으신 상호. 어느 상사 사람인지 가리는 열쇠가 이것이다. */
+  /** 딜러 신청 때 적으신 상호. 사업자등록번호가 없을 때 쓰는 열쇠다. */
   companyName?: string;
+  /**
+   * 사업자등록번호 — 어느 상사 사람인지 가리는 **첫 번째** 열쇠.
+   * 적혀 있으면 상호보다 먼저 본다. 모양(하이픈)은 맞춰 주지 않으니 쓰는 쪽에서 깎는다.
+   */
+  businessNumber?: string;
   /** 'none' | 'pending' | 'approved' | 'rejected' */
   dealerStatus?: string;
   role?: string;
