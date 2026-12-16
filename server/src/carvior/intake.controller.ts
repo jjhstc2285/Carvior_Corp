@@ -6,6 +6,47 @@ import { ControlPrismaService } from '../prisma/control-prisma.service';
 import { REALTIME_EVENT, RealtimeGateway } from '../realtime/realtime.gateway';
 import { runForTenant } from '../tenants/tenant-context';
 
+/*
+  ⚠ DTO 는 컨트롤러보다 **위**에 있어야 한다.
+
+  @Body() dto: IntakeNotifyDto 의 타입은 emitDecoratorMetadata 로 클래스를 만드는
+  그 순간에 읽힌다. 아래에 두면 아직 선언 전이라
+  'Cannot access IntakeNotifyDto before initialization' 로 **서버가 안 뜬다.**
+  tsc 도 nest build 도 통과하고, pm2 로그에만 찍힌다 — 실제로 그렇게 한 번 내렸다.
+
+  ValidationPipe 가 whitelist·forbidNonWhitelisted 로 돌고 있다 — 여기 안 적은 칸은
+  그냥 버려지는 게 아니라 **요청 자체가 막힌다.** 저쪽이 칸을 하나 더 보내기 시작하면
+  알림이 통째로 멈추므로, 쓰지 않더라도 받을 칸은 적어 둔다.
+*/
+export class IntakeNotifyDto {
+  /** 발주사 코드 — 이 값으로 상사를 찾는다. 없으면 아무 데도 안 보낸다. */
+  @IsOptional() @IsString() @MaxLength(40) source?: string;
+
+  @IsOptional() @IsInt() id?: number;
+  @IsOptional() @IsString() @MaxLength(30) carNumber?: string;
+  @IsOptional() @IsString() @MaxLength(60) carModel?: string;
+  @IsOptional() @IsString() @MaxLength(40) preferredDateTime?: string;
+  @IsOptional() @IsString() @MaxLength(191) address?: string;
+
+  /** 일정이 안 잡힌 채로 받은 건 — 화면에서 따로 보여준다. */
+  @IsOptional() unconfirmed?: boolean;
+}
+
+export class IntakeChangeDto {
+  @IsOptional() @IsString() @MaxLength(40) source?: string;
+
+  @IsOptional() @IsInt() id?: number;
+  @IsOptional() @IsString() @MaxLength(30) carNumber?: string;
+  @IsOptional() @IsString() @MaxLength(60) carModel?: string;
+
+  /** 무엇이 바뀌었는지 — '일정' · '담당 평가사' · '진행 상태' · '방문 장소' */
+  @IsOptional() @IsArray() changed?: string[];
+
+  @IsOptional() @IsString() @MaxLength(40) preferredDateTime?: string;
+  @IsOptional() @IsString() @MaxLength(30) driverName?: string;
+  @IsOptional() @IsString() @MaxLength(20) status?: string;
+}
+
 /**
  * 카비어에 생긴 우리 상사 검차 소식을 그 상사 화면에 바로 띄운다.
  *
@@ -130,38 +171,4 @@ export class InternalIntakeController {
       return Promise.resolve();
     });
   }
-}
-
-/*
-  ValidationPipe 가 whitelist·forbidNonWhitelisted 로 돌고 있다 — 여기 안 적은 칸은
-  그냥 버려지는 게 아니라 **요청 자체가 막힌다.** 저쪽이 칸을 하나 더 보내기 시작하면
-  알림이 통째로 멈추므로, 쓰지 않더라도 받을 칸은 적어 둔다.
-*/
-export class IntakeNotifyDto {
-  /** 발주사 코드 — 이 값으로 상사를 찾는다. 없으면 아무 데도 안 보낸다. */
-  @IsOptional() @IsString() @MaxLength(40) source?: string;
-
-  @IsOptional() @IsInt() id?: number;
-  @IsOptional() @IsString() @MaxLength(30) carNumber?: string;
-  @IsOptional() @IsString() @MaxLength(60) carModel?: string;
-  @IsOptional() @IsString() @MaxLength(40) preferredDateTime?: string;
-  @IsOptional() @IsString() @MaxLength(191) address?: string;
-
-  /** 일정이 안 잡힌 채로 받은 건 — 화면에서 따로 보여준다. */
-  @IsOptional() unconfirmed?: boolean;
-}
-
-export class IntakeChangeDto {
-  @IsOptional() @IsString() @MaxLength(40) source?: string;
-
-  @IsOptional() @IsInt() id?: number;
-  @IsOptional() @IsString() @MaxLength(30) carNumber?: string;
-  @IsOptional() @IsString() @MaxLength(60) carModel?: string;
-
-  /** 무엇이 바뀌었는지 — '일정' · '담당 평가사' · '진행 상태' · '방문 장소' */
-  @IsOptional() @IsArray() changed?: string[];
-
-  @IsOptional() @IsString() @MaxLength(40) preferredDateTime?: string;
-  @IsOptional() @IsString() @MaxLength(30) driverName?: string;
-  @IsOptional() @IsString() @MaxLength(20) status?: string;
 }
