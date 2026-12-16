@@ -276,6 +276,46 @@ export interface CarviorDriver {
 }
 
 /** carvior.store 회원 조회 결과 — 저쪽이 내보내는 것만 담는다. */
+
+/** 상사매물 한 줄 — 매물과 검차가 같은 모양이라야 화면이 한 표로 그린다. */
+export type CarviorShopRow = {
+  kind: 'item' | 'booking';
+  id: number;
+  carNumber: string | null;
+  title: string | null;
+  memo: string | null;
+  accident: boolean;
+  hasReport: boolean;
+  inspectedAt: string | null;
+  year: string | null;
+  mileage: number | null;
+  fuel: string | null;
+  transmission: string | null;
+  color: string | null;
+  price: number | null;
+  photo: string | null;
+  ownerName: string | null;
+  ownerPhone: string | null;
+  status: string | null;
+  saleStage: string | null;
+  selfRegistered: boolean;
+  at: string | null;
+  /** 검차에만 있는 것 */
+  visitAt?: string | null;
+  driver?: string | null;
+  source?: string | null;
+  requestType?: string | null;
+};
+
+export type CarviorShopItems = {
+  ok: boolean;
+  /** 왜 비었는지 — 화면이 안내 문구를 고르는 데 쓴다 */
+  reason?: 'no-lookup-key' | 'no-tenant' | 'no-biz-number' | 'refused' | 'unreachable';
+  bizNumber: string;
+  members: { id: number; name: string }[];
+  rows: CarviorShopRow[];
+};
+
 export interface CarviorUserLookup {
   found: boolean;
   /** carvior 회원번호 — 표로 넘어오신 분을 가리는 열쇠(`CARVIOR:<번호>`). */
@@ -638,6 +678,56 @@ export class CarviorService {
         include: { createdBy: { select: { name: true } } },
       }),
     );
+  }
+
+  /**
+   * 우리 상사 사람이 carvior.store 에 올린 매물과 거기서 신청한 검차.
+   *
+   * 검차 목록(findInspections)과는 모으는 기준이 아예 다르다. 저쪽은 발주사 코드로
+   * 긁어서 **비즈에서 넣은 건만** 걸리고, 직원이 carvior.store 앱에서 직접 올린
+   * 매물·신청은 하나도 안 보였다. 여기서는 **승인된 소속**으로 모은다.
+   *
+   * ⚠ 사업자등록번호는 반드시 우리 테넌트 칸에서 읽는다. 브라우저가 보낸 값을 그대로
+   *   넘기면 아무 번호나 적어 넣고 남의 상사 매물을 통째로 볼 수 있다.
+   */
+  async shopItems(limit = 300): Promise<CarviorShopItems> {
+    if (!this.lookupKey) {
+      return { ok: false, reason: 'no-lookup-key', bizNumber: '', members: [], rows: [] };
+    }
+
+    const tenantId = currentTenantId();
+    if (tenantId == null) {
+      return { ok: false, reason: 'no-tenant', bizNumber: '', members: [], rows: [] };
+    }
+
+    const tenant = await this.control.tenant.findUnique({
+      where: { id: tenantId },
+      select: { carviorBizNumber: true },
+    });
+    const bizNumber = (tenant?.carviorBizNumber ?? '').replace(/[^0-9]/g, '');
+
+    // 번호를 아직 안 적은 상사다. 빈 값으로 물어보면 저쪽이 빈 결과를 주지만,
+    // 화면에서 "왜 비었는지"를 말해 주려면 여기서 갈라야 한다.
+    if (bizNumber.length < 10) {
+      return { ok: false, reason: 'no-biz-number', bizNumber: '', members: [], rows: [] };
+    }
+
+    const params = new URLSearchParams({ bizNumber, limit: String(limit) });
+    try {
+      const res = await fetch(`${this.baseUrl}/api/v1/internal/biz/shop-items?${params}`, {
+        headers: { 'x-internal-key': this.lookupKey },
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!res.ok) {
+        this.logger.warn(`carvior 상사매물 조회가 거절됐습니다(${res.status}).`);
+        return { ok: false, reason: 'refused', bizNumber, members: [], rows: [] };
+      }
+      const body = (await res.json()) as Omit<CarviorShopItems, 'ok' | 'reason'>;
+      return { ok: true, bizNumber, members: body.members ?? [], rows: body.rows ?? [] };
+    } catch (e) {
+      this.logger.warn(`carvior 에 상사매물을 묻지 못했습니다: ${(e as Error).message}`);
+      return { ok: false, reason: 'unreachable', bizNumber, members: [], rows: [] };
+    }
   }
 
   async findInspections(limit = 100): Promise<CarviorInspection[]> {
@@ -1058,6 +1148,15 @@ export class CarviorController {
   @Get('inspections')
   inspections(@Query('limit') limit?: string) {
     return this.carvior.findInspections(Math.min(Math.max(Number(limit) || 100, 1), 500));
+  }
+
+  /**
+   * 상사매물 — 우리 상사 사람이 carvior.store 에 올린 매물과 신청한 검차.
+   * 전 직원이 본다. 상사 번호는 서버가 테넌트에서 읽으므로 받을 것이 없다.
+   */
+  @Get('shop-items')
+  shopItems(@Query('limit') limit?: string) {
+    return this.carvior.shopItems(Math.min(Math.max(Number(limit) || 300, 1), 1000));
   }
 
   /** 그 주소·날짜에 갈 수 있는 평가사가 있는 시간대 */

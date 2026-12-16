@@ -17,6 +17,7 @@ export const ALL_MODULES = [
   'parking',
   'vehicle',
   'inspection',
+  'shopItems',
   'ad',
   'purchaseIntake',
   'stockFinance',
@@ -55,6 +56,12 @@ export const V1_MODULES = [
     무엇을 요청하면 되는지 적혀 있는 편이 낫다.
   */
   'inspection',
+  /*
+    상사매물도 v1 에 넣는다 — 검차와 한 몸이다. 직원이 carvior.store 앱에서 올린 차는
+    검차 관리(발주사 코드로 긁는다)에 영영 안 뜨고, 그걸 모아 보는 자리가 여기뿐이다.
+    사업자등록번호가 아직 없는 상사는 메뉴는 보이되 "번호가 등록돼 있지 않습니다"로 막힌다.
+  */
+  'shopItems',
 ] as const;
 
 export const V1_MODULES_CSV = V1_MODULES.join(',');

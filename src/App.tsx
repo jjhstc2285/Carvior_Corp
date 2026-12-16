@@ -39,6 +39,7 @@ import { useChatUnread } from './components/chat/useChat';
 import RealtimeToasts from './components/RealtimeToasts';
 import InspectionPromo from './components/InspectionPromo';
 import InspectionModule from './components/inspection/InspectionModule';
+import ShopItemsModule from './components/shopItems/ShopItemsModule';
 import LoginPage from './components/auth/LoginPage';
 import VendorModule from './components/vendor/VendorModule';
 
@@ -53,6 +54,7 @@ const MODULE_TITLE: Record<ModuleKey, string> = {
   parking: '주차장 관리',
   vehicle: '차량 관리',
   inspection: '검차 관리',
+  shopItems: '상사매물',
   ad: '광고 관리',
   purchaseIntake: '매입 관리',
   stockFinance: '재고 금융',
@@ -69,6 +71,7 @@ function ModuleContent({ module, role }: { module: ModuleKey; role: Role }) {
   if (module === 'approval') return <ApprovalModule role={role} />;
   if (module === 'vehicle') return <VehicleModule />;
   if (module === 'inspection') return <InspectionModule role={role} />;
+  if (module === 'shopItems') return <ShopItemsModule />;
   if (module === 'chat') return <ChatModule role={role} />;
   if (module === 'cleaning') return <CleaningModule role={role} />;
   if (module === 'purchaseIntake') return <PurchaseIntakeModule />;

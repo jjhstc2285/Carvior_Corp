@@ -9,6 +9,7 @@ export type ModuleKey =
   | 'parking'
   | 'vehicle'
   | 'inspection'
+  | 'shopItems'
   | 'ad'
   | 'purchaseIntake'
   | 'stockFinance'

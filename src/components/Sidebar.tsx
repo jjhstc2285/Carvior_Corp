@@ -18,6 +18,7 @@ import {
   ReceiptText,
   ScanSearch,
   Search,
+  Store,
   ShoppingCart,
   Sparkles,
   Stamp,
@@ -90,6 +91,12 @@ const NAV_GROUPS: {
     icon: Car,
     items: [
       { key: 'vehicle', label: '차량 관리', icon: Car },
+      /*
+        상사매물 — 우리 직원이 카비어에 올린 차. 차량 관리(우리 DB) 바로 아래에 둔다.
+        같은 "차 목록"이라도 한쪽은 우리가 적은 것, 한쪽은 카비어에 올라간 것이라
+        나란히 있어야 어디를 봐야 하는지 헷갈리지 않는다.
+      */
+      { key: 'shopItems', label: '상사매물', icon: Store },
       // ⚠ 검차는 여기 넣지 않는다 — 갈래 밖 윗자리에 따로 있다(아래 렌더 참고).
       { key: 'parking', label: '주차장 관리', icon: ParkingSquare },
       { key: 'cleaning', label: '청소 관리', icon: Sparkles },
