@@ -800,16 +800,20 @@ export class AuthService {
   }
 
   /**
-   * carvior.store 소속을 보고 상사에 넣어 드린다.
+   * carvior.store 소속을 보고 상사 가입 신청을 올려 둔다.
    *
-   * 두 갈래로 갈린다.
+   * **바로 들여보내지 않는다. 대표님이 "우리 직원 맞다"를 누르셔야 들어오신다.**
    *
-   *  (가) 딜러 승인까지 난 분 → 승인 없이 바로 직원으로 만들고 들여보낸다.
-   *       저쪽에서 사업자등록증까지 보고 승인한 분이라, 여기서 또 확인할 게 없다.
+   * 전에는 딜러 승인(dealerStatus=approved)까지 난 분은 승인 없이 바로 직원으로
+   * 만들었다. 저쪽에서 사업자등록증을 보고 승인한 분이니 더 볼 게 없다고 봤는데,
+   * 그 승인이 말해 주는 것은 **그분이 딜러라는 것**이지 **이 상사 직원이라는 것**이
+   * 아니다. 소속(carvior 의 companyName)은 본인이 직접 치는 글자라, 상호만 맞춰 적으면
+   * 퇴사자도 남의 상사 직원도 그대로 통과했다 — 들어오는 순간 그 상사 검차·정산·
+   * 작업일지가 통째로 보인다. 되돌리려면 대표님이 알아채야 하는데 알 길이 없었다.
    *
-   *  (다) 그 외 — 경리·세차·탁송처럼 애초에 딜러가 아닌 분들이 여기로 온다.
-   *       이름·연락처·소속이 채워진 가입 신청만 올려 두고, 대표님이 한 번 누르면 끝난다.
-   *       (가)만 두면 이분들은 자동가입이 한 명도 안 되면서 "왜 나만 안 되냐"가 된다.
+   * 그래서 이름·연락처·소속을 채운 신청서만 올려 둔다(대표님 화면에 상호가 같이
+   * 보인다 — SignupApprovals). 한 단계 늘지만, 틀렸을 때 되돌릴 수 있는 쪽이다.
+   * 경리·세차·탁송처럼 애초에 딜러가 아닌 분들도 같은 길로 들어오신다.
    *
    * 소속은 **상호 글자**로 맞춘다(Tenant.carviorCompany ↔ carvior 의 companyName).
    * 그 글자는 카비어 운영자만 적는다 — 대표님이 직접 적게 두면 남의 상호를 적어 넣고
@@ -914,32 +918,18 @@ export class AuthService {
       });
       if (existing) return this.issueSocial(authKey, existing);
 
-      // (가) 딜러 승인까지 난 분 — 바로 넣어 드린다.
-      if (found.dealerStatus === 'approved') {
-        const employee = await this.prisma.employee.create({
-          data: {
-            name: name || '이름 미상',
-            position: '사원',
-            role: Role.EMPLOYEE,
-            active: true,
-            provider,
-            providerId: dto.providerId,
-            /*
-              상사를 박아 둔다. 로그인 토큰의 tid 를 이 칸에서 읽는다(issue()) —
-              기본값 1 로 두면 2번 상사 직원의 토큰에 1 이 실려 나가서 애니원 자료를 본다.
-            */
-            tenantId: shop.id,
-            ...(phone ? { phones: { create: [{ number: phone, sortOrder: 0 }] } } : {}),
-          },
-        });
-        await this.indexLogin(authKey, shop.id, employee.id);
-        // 명단이 캐시돼 있어 안 비우면 방금 들어온 분이 화면에 안 뜬다.
-        await this.redis.del(employeeListCacheKey());
-        this.logger.log(`carvior 소속으로 자동 가입: ${name}(${company}) → ${shop.name}`);
-        return this.issue(employee);
-      }
+      /*
+        딜러 승인 여부로 가르지 않는다 — 어느 쪽이든 신청서를 올려 둔다.
 
-      // (다) 신청서를 채워 올려 둔다.
+        승인이 말해 주는 것은 "딜러가 맞다" 이지 "이 상사 사람이 맞다" 가 아니다.
+        상호는 본인이 치는 글자라, 그걸로 바로 들여보내면 틀렸을 때 대표님이
+        알아챌 자리가 없다(이미 다 보인 뒤다). 대표님 화면에 상호를 같이 띄워
+        한 번 누르시게 하는 편이 한 단계 더 걸려도 맞다.
+
+        딜러 승인 여부 자체는 신청서에 안 담는다 — 담을 칸이 없고, 상호와 연락처만
+        있어도 대표님은 "우리 직원 맞다" 를 판단하실 수 있다.
+      */
+      // 신청서를 채워 올려 둔다.
       const already = await this.prisma.signupRequest.findUnique({
         where: { provider_providerId: { provider, providerId: dto.providerId } },
         select: { id: true, status: true },
