@@ -17,7 +17,7 @@ import { useEscClose } from '../../lib/useEscClose';
 import IncidentReportPaper from './IncidentReportPaper';
 import { makeIncidentReportPdf } from './incidentReportPdf';
 import { useShopName } from '../../lib/shopName';
-import { downloadPdf, openPdf } from '../property/leaseContractPdf';
+import { downloadPdf, openPdf } from './leaseContractPdf';
 
 /** 목록 한 줄에 붙는 요약 — 열어보지 않고도 무슨 건인지 알게 한다 */
 function summary(d: ApprovalDocument): string {

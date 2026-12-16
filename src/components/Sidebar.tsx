@@ -1,12 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  Building2,
   CalendarClock,
   Car,
   ChevronDown,
   Contact,
-  HeartHandshake,
-  Home,
   House,
   Landmark,
   Handshake,
@@ -21,7 +18,6 @@ import {
   ReceiptText,
   ScanSearch,
   Search,
-  Activity,
   ShoppingCart,
   Sparkles,
   Stamp,
@@ -41,15 +37,6 @@ interface Props {
   chatUnread?: number;
   /** 이 사람이 볼 수 없는 메뉴는 아예 안 그린다 */
   canSeeLedger: boolean;
-  /** 대표인가 — 부동산 메뉴를 가린다. 사무장 한 분도 여기 든다 */
-  isCeo?: boolean;
-  /** 대표 한 분만 — 모니터링은 상사 전체 수지가 한 줄로 보인다 */
-  isOwner?: boolean;
-  /** 인건비를 볼 수 있는 계정인가 — 서버가 정해 준 값 */
-  canSeePayroll?: boolean;
-  /** 관리 시트를 볼 수 있는가 — 대표와 관리팀 */
-  /** 관리자인가 — 경조사비 관리는 여기까지만 연다 */
-  isAdmin?: boolean;
   /**
    * 이 상사가 켜 둔 모듈. 로그인 응답의 tenant.modules 를 그대로 넘긴다.
    *
@@ -82,14 +69,11 @@ const NAV_GROUPS: {
   items: { key: ModuleKey; label: string; icon: typeof CalendarClock }[];
 }[] = [
   {
-    title: '인사 · 급여',
+    title: '인사 · 근태',
     icon: Users,
     items: [
       { key: 'attendance', label: '출퇴근 관리', icon: CalendarClock },
       { key: 'workLog', label: '업무 일지', icon: NotebookPen },
-      { key: 'payroll', label: '인건비', icon: Wallet },
-      // 사람에게 나가는 돈이다 — 자산·시설이 아니라 여기가 맞다
-      { key: 'condolence', label: '경조사비 관리', icon: HeartHandshake },
     ],
   },
   {
@@ -108,7 +92,6 @@ const NAV_GROUPS: {
       { key: 'vehicle', label: '차량 관리', icon: Car },
       // ⚠ 검차는 여기 넣지 않는다 — 갈래 밖 윗자리에 따로 있다(아래 렌더 참고).
       { key: 'parking', label: '주차장 관리', icon: ParkingSquare },
-      { key: 'property', label: '부동산 정보', icon: Home },
       { key: 'cleaning', label: '청소 관리', icon: Sparkles },
     ],
   },
@@ -130,10 +113,7 @@ const NAV_GROUPS: {
     items: [
       // 전 직원이 본다 — 권한으로 가리지 않는다
       { key: 'notice', label: '사내 게시판', icon: Notice },
-      { key: 'dealerFee', label: '상조회비 관리', icon: Building2 },
       { key: 'chat', label: '메시지', icon: MessageSquare },
-      // 상사에 달마다 얼마가 들어오고 나가는가 — 대표만 본다
-      { key: 'monitoring', label: '상사 모니터링', icon: Activity },
     ],
   },
 ];
@@ -145,10 +125,6 @@ export default function Sidebar({
   onMobileClose,
   chatUnread = 0,
   canSeeLedger,
-  isCeo = false,
-  canSeePayroll = false,
-  isAdmin = false,
-  isOwner = false,
   modules,
 }: Props) {
   const shopName = useShopName('카비어 비즈');
@@ -168,29 +144,11 @@ export default function Sidebar({
     // 상사가 안 켜 둔 모듈. modules를 안 넘기면(옛 세션) 전부 보여준다 —
     // 로그인만 해 뒀던 사람의 메뉴가 갑자기 비어 버리면 고장으로 받아들인다.
     (!modules || modules.includes(key)) &&
-    // 상조회비는 사무장과 관리자만 본다
-    (key !== 'dealerFee' || canSeeLedger) &&
-    // 부동산은 대표만 — 메뉴에서부터 안 보인다
-    (key !== 'property' || isCeo) &&
-    // 인건비도 마찬가지다. 누가 얼마 받는지는 메뉴에 있는 것만으로도 말이 나온다
-    (key !== 'payroll' || canSeePayroll) &&
     /*
-      거래처와 경조사비도 장부 쪽이다.
-
-      거래처는 단가와 결제 조건이 적혀 있고, 경조사비는 누구에게 얼마가 나갔는지가
-      남는다 — 둘 다 일하는 데 필요해서 보는 값이 아니라 챙기는 사람이 보는 값이다.
+      거래처는 장부 쪽이다 — 단가와 결제 조건이 적혀 있다.
+      일하는 데 필요해서 보는 값이 아니라 챙기는 사람이 보는 값이라 사무장까지만 연다.
     */
-    (key !== 'vendor' || canSeeLedger) &&
-    /*
-      경조사비는 관리자만.
-
-      누구에게 얼마를 냈는지가 이름과 함께 줄줄이 적힌 장부다 — 사무장·본부장까지
-      열어 두면 "저 집엔 얼마 냈더라"가 사내에서 오간다. 번호까지 걸어 두지만,
-      메뉴에서부터 안 보이는 쪽이 먼저다.
-    */
-    (key !== 'condolence' || isAdmin) &&
-    // 상사 전체 수지가 한 줄로 보인다 — 대표만
-    (key !== 'monitoring' || isOwner);
+    (key !== 'vendor' || canSeeLedger);
 
   /*
     이름으로 찾는다.
@@ -222,7 +180,7 @@ export default function Sidebar({
       ...g,
       items: g.items.filter(i => canSee(i.key) && (!q || i.label.toLowerCase().includes(q))),
     })).filter(g => g.items.length > 0);
-  }, [query, canSeeLedger, isCeo, canSeePayroll, isAdmin]);
+  }, [query, canSeeLedger]);
 
   /* 휴대폰에서 펼친 메뉴도 ESC 로 닫는다 — 열려 있을 때만 듣는다 */
   useEscClose(onMobileClose, mobileOpen);

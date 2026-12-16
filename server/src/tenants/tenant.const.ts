@@ -20,13 +20,8 @@ export const ALL_MODULES = [
   'ad',
   'purchaseIntake',
   'stockFinance',
-  'dealerFee',
   'vendor',
-  'property',
-  'payroll',
   'cleaning',
-  'condolence',
-  'monitoring',
   'chat',
 ] as const;
 

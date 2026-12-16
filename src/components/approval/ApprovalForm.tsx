@@ -13,7 +13,7 @@ import {
 import { useEscClose } from '../../lib/useEscClose';
 import { makeIncidentReportPdf } from './incidentReportPdf';
 import { useShopName } from '../../lib/shopName';
-import { downloadPdf, openPdf } from '../property/leaseContractPdf';
+import { downloadPdf, openPdf } from './leaseContractPdf';
 
 interface Props {
   kind: ApprovalKind;

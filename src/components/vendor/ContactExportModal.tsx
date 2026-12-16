@@ -18,7 +18,7 @@ import { useShopName } from '../../lib/shopName';
  * 잊는 게 아니라 누를 때마다 정하는 게 맞다.
  */
 
-type GroupKey = 'vendor' | 'dealerFee' | 'keyDealer' | 'customer';
+type GroupKey = 'vendor' | 'keyDealer' | 'customer';
 
 interface Group {
   key: GroupKey;
@@ -30,7 +30,6 @@ interface Group {
 
 const GROUPS: Group[] = [
   { key: 'vendor', label: '거래처', hint: '거래처 대장의 업체와 담당자', tag: '거래처' },
-  { key: 'dealerFee', label: '신차영업소', hint: '상조회비 대장의 담당자', tag: '영업소' },
   { key: 'keyDealer', label: '키 가져간 딜러', hint: '키 불출 이력에 남은 딜러', tag: '딜러' },
   { key: 'customer', label: '손님', hint: '상담에 적힌 손님 번호', tag: '손님' },
 ];
@@ -41,11 +40,6 @@ interface KeyRow {
   company: string;
 }
 
-interface DealerFee {
-  dealerName: string;
-  managerName: string;
-  managerPhone: string;
-}
 
 export default function ContactExportModal({ onClose }: { onClose: () => void }) {
   /* ESC 로 닫는다 — 겹쳐 뜬 창은 맨 위만 닫힌다 */
@@ -55,7 +49,6 @@ export default function ContactExportModal({ onClose }: { onClose: () => void })
   const [picked, setPicked] = useState<Set<GroupKey>>(new Set(['vendor']));
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [keyRows, setKeyRows] = useState<KeyRow[]>([]);
-  const [dealerFees, setDealerFees] = useState<DealerFee[]>([]);
   const [prefix, setPrefix] = useState(() => shopName);
   const [loading, setLoading] = useState(false);
 
@@ -63,16 +56,14 @@ export default function ContactExportModal({ onClose }: { onClose: () => void })
     setLoading(true);
     try {
       // 막히는 곳이 있어도 나머지는 내려받을 수 있어야 한다
-      const [v, k, d] = await Promise.all([
+      const [v, k] = await Promise.all([
         api<Vendor[]>('/vendors').catch(() => [] as Vendor[]),
         api<{ rows?: KeyRow[] }>('/parkboard/keys?limit=0')
           .then(r => r.rows ?? [])
           .catch(() => [] as KeyRow[]),
-        api<DealerFee[]>('/dealer-fees').catch(() => [] as DealerFee[]),
       ]);
       setVendors(v);
       setKeyRows(k);
-      setDealerFees(d);
     } finally {
       setLoading(false);
     }
@@ -102,13 +93,6 @@ export default function ContactExportModal({ onClose }: { onClose: () => void })
       }
     }
 
-    const dealerFee: Contact[] = dealerFees
-      .filter(d => isPhone(d.managerPhone))
-      .map(d => ({
-        name: mark('영업소', `${d.dealerName} ${d.managerName}`),
-        phone: d.managerPhone,
-        org: d.dealerName,
-      }));
 
     const keyDealer: Contact[] = keyRows
       .filter(k => isPhone(k.phone) && k.dealer)
@@ -127,8 +111,8 @@ export default function ContactExportModal({ onClose }: { onClose: () => void })
         note: `${c.vehicleNumber} ${c.vehicleName}`.trim(),
       }));
 
-    return { vendor: dedupe(vendor), dealerFee: dedupe(dealerFee), keyDealer: dedupe(keyDealer), customer: dedupe(customer) };
-  }, [vendors, dealerFees, keyRows, state.consultations, prefix]);
+    return { vendor: dedupe(vendor), keyDealer: dedupe(keyDealer), customer: dedupe(customer) };
+  }, [vendors, keyRows, state.consultations, prefix]);
 
   const contacts = useMemo(
     () => dedupe(GROUPS.filter(g => picked.has(g.key)).flatMap(g => byGroup[g.key])),

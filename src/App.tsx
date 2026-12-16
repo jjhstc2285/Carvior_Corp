@@ -10,28 +10,7 @@ import { canSeeLedger } from './lib/permissions';
  * 화면도 들고 있으면 사람이 바뀔 때 양쪽을 고쳐야 한다 — 한쪽만 고치면 메뉴는 보이는데
  * 안 열리거나, 열리는데 메뉴가 없다.
  */
-/** 인건비를 볼 수 있는 계정인가 — 누가 보는지는 서버가 정한다 */
-function usePayrollAccess(): boolean {
-  const [canOpen, setCanOpen] = useState(false);
-  useEffect(() => {
-    void api<{ canOpen: boolean }>('/payroll/access')
-      .then(r => setCanOpen(r.canOpen))
-      // 못 물어보면 안 보여준다 — 남의 급여는 막히는 쪽이 안전하다
-      .catch(() => setCanOpen(false));
-  }, []);
-  return canOpen;
-}
 
-function usePropertyAccess(): boolean {
-  const [canOpen, setCanOpen] = useState(false);
-  useEffect(() => {
-    void api<{ canOpen: boolean }>('/properties/access')
-      .then(r => setCanOpen(r.canOpen))
-      // 못 물어보면 안 보여준다 — 대외비는 막히는 쪽이 안전하다
-      .catch(() => setCanOpen(false));
-  }, []);
-  return canOpen;
-}
 import { useStore } from './store';
 import { useAutoAwayStatus } from './hooks/useAutoAwayStatus';
 import { api } from './lib/api';
@@ -45,7 +24,6 @@ import Sidebar from './components/Sidebar';
 import TopBar from './components/TopBar';
 import EmployeeView from './components/EmployeeView';
 import AdminView from './components/AdminView';
-import MonitoringModule from './components/monitoring/MonitoringModule';
 import SettlementModule from './components/settlement/SettlementModule';
 import ConsultationHub from './components/consultation/ConsultationHub';
 import ParkingModule from './components/parking/ParkingModule';
@@ -53,11 +31,8 @@ import WorkLogModule from './components/workLog/WorkLogModule';
 import VehicleModule from './components/vehicle/VehicleModule';
 import ChatModule from './components/chat/ChatModule';
 import CleaningModule from './components/cleaning/CleaningModule';
-import CondolenceModule from './components/condolence/CondolenceModule';
 import PurchaseIntakeModule from './components/purchaseIntake/PurchaseIntakeModule';
 import StockFinanceModule from './components/vehicle/StockFinanceModule';
-import DealerFeeModule from './components/dealerFee/DealerFeeModule';
-import LedgerLock from './components/LedgerLock';
 import ApprovalModule from './components/approval/ApprovalModule';
 import AdModule from './components/ad/AdModule';
 import { useChatUnread } from './components/chat/useChat';
@@ -66,8 +41,6 @@ import InspectionPromo from './components/InspectionPromo';
 import InspectionModule from './components/inspection/InspectionModule';
 import LoginPage from './components/auth/LoginPage';
 import VendorModule from './components/vendor/VendorModule';
-import PropertyModule from './components/property/PropertyModule';
-import PayrollModule from './components/payroll/PayrollModule';
 
 const MODULE_TITLE: Record<ModuleKey, string> = {
   home: '홈',
@@ -84,13 +57,8 @@ const MODULE_TITLE: Record<ModuleKey, string> = {
   purchaseIntake: '매입 관리',
   stockFinance: '재고 금융',
   vendor: '거래처 관리',
-  property: '부동산 정보',
-  payroll: '인건비',
-  dealerFee: '상조회비 관리',
   cleaning: '청소 관리',
-  condolence: '경조사비 관리',
   chat: '메시지',
-  monitoring: '상사 모니터링',
 };
 
 function ModuleContent({ module, role }: { module: ModuleKey; role: Role }) {
@@ -103,30 +71,9 @@ function ModuleContent({ module, role }: { module: ModuleKey; role: Role }) {
   if (module === 'inspection') return <InspectionModule role={role} />;
   if (module === 'chat') return <ChatModule role={role} />;
   if (module === 'cleaning') return <CleaningModule role={role} />;
-  /*
-    경조사비 대장은 번호를 한 번 더 받는다.
-
-    누구에게 얼마를 냈는지가 사람 이름과 함께 줄줄이 적힌 장부다 — 자리를 비운 사이
-    열린 화면이 그대로 남으면 안 된다. 부동산·상조회비와 같은 번호를 쓴다.
-  */
-  if (module === 'condolence')
-    return (
-      <LedgerLock title="경조사비 대장">
-        <CondolenceModule />
-      </LedgerLock>
-    );
   if (module === 'purchaseIntake') return <PurchaseIntakeModule />;
   if (module === 'stockFinance') return <StockFinanceModule />;
   if (module === 'vendor') return <VendorModule role={role} />;
-  if (module === 'property') return <PropertyModule />;
-  if (module === 'payroll') return <PayrollModule />;
-  if (module === 'dealerFee')
-    return (
-      // 부동산과 같은 비밀번호로 잠근다 — 같은 성격의 돈 장부다
-      <LedgerLock title="신차영업소 상조회비">
-        <DealerFeeModule />
-      </LedgerLock>
-    );
   if (module === 'settlement') return <SettlementModule role={role} />;
   if (module === 'consultation') return <ConsultationHub role={role} />;
   if (module === 'ad') return <AdModule role={role} />;
@@ -136,7 +83,6 @@ function ModuleContent({ module, role }: { module: ModuleKey; role: Role }) {
     상사 전체 수지가 한 줄로 보이는 자리라, 로그인만으로는 안 연다. 번호는 인건비와
     같은 값이고 통행증도 같이 쓴다 — 여기 나가는 돈의 절반이 인건비다.
   */
-  if (module === 'monitoring') return <MonitoringModule />;
   return <ParkingModule isAdmin={role === 'ADMIN'} />;
 }
 
@@ -161,20 +107,11 @@ function AuthedApp({ role }: { role: Role }) {
     직원 눈으로 보는 동안에는 직원에게 안 보이는 화면을 다 감춘다.
 
     띠만 두르고 메뉴를 그대로 두었더니 "똑같다"는 말이 돌아왔다. 직원이 뭘 보는지
-    확인하려고 켜는 자리인데, 부동산·인건비·경조사비가 그대로 떠 있으면 확인이 안 된다.
+    확인하려고 켜는 자리인데, 관리자 화면이 그대로 떠 있으면 확인이 안 된다.
 
     권한 자체는 그대로다 — 띠에 적힌 대로 보기만 바뀐다. 끄면 바로 돌아온다.
   */
   const seeLedger = canSeeLedger(user) && !asEmployee;
-  const isCeo = usePropertyAccess() && !asEmployee;
-  const canSeePayroll = usePayrollAccess() && !asEmployee;
-  /*
-    대표 한 분만.
-
-    isCeo 는 부동산을 볼 수 있는 사람이라 사무장도 든다. 모니터링은 상사 전체 수지가
-    한 줄로 보이는 자리라 거기까지 열면 안 된다 — 서버도 같은 자로 다시 본다.
-  */
-  const isOwner = `${user?.name ?? ''} ${user?.position ?? ''}`.includes('대표') && !asEmployee;
   const [module, setModule] = useState<ModuleKey>('home');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const chatUnread = useChatUnread();
@@ -219,9 +156,8 @@ function AuthedApp({ role }: { role: Role }) {
   });
 
   // 볼 수 없는 화면에 있다가 권한이 바뀌면 빈 화면에 갇힌다 — 홈으로 돌려보낸다.
-  // 거래처·경조사비도 장부 쪽이다 — 단가와 나간 돈이 적혀 있다
   // 거래처도 장부 쪽이다 — 단가와 결제 조건이 적혀 있다
-  const officeOnly: ModuleKey[] = ['dealerFee', 'vendor'];
+  const officeOnly: ModuleKey[] = ['vendor'];
   /*
     이 상사가 켜 둔 모듈. 로그인 응답의 tenant.modules 다.
 
@@ -235,13 +171,7 @@ function AuthedApp({ role }: { role: Role }) {
   // 누가 보는지는 서버가 정한다 — 대표 · 사무장 · 테스트 계정
   const blocked =
     (!!tenantModules && !tenantModules.includes(module)) ||
-    (officeOnly.includes(module) && !seeLedger) ||
-    (module === 'property' && !isCeo) ||
-    (module === 'payroll' && !canSeePayroll) ||
-    // 경조사비는 관리자만 — 메뉴만 감추면 주소로 들어온다
-    (module === 'condolence' && (role !== 'ADMIN' || asEmployee)) ||
-    // 모니터링은 대표만 — 메뉴만 감추면 주소로 들어온다(서버도 다시 본다)
-    (module === 'monitoring' && !isOwner);
+    (officeOnly.includes(module) && !seeLedger);
   const shownModule: ModuleKey = blocked ? 'home' : module;
 
   return (
@@ -265,10 +195,6 @@ function AuthedApp({ role }: { role: Role }) {
         onMobileClose={() => setMobileNavOpen(false)}
         chatUnread={chatUnread}
         canSeeLedger={seeLedger}
-        isCeo={isCeo}
-        canSeePayroll={canSeePayroll}
-        isOwner={isOwner}
-        isAdmin={role === 'ADMIN' && !asEmployee}
         modules={tenantModules}
       />
       <div className="min-w-0 flex-1">

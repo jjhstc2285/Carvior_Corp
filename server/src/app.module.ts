@@ -13,7 +13,6 @@ import { SettlementsModule } from './settlements/settlements.module';
 import { SalePriceModule } from './sale-price/sale-price.module';
 import { ParkingModule } from './parking/parking.module';
 import { VendorsModule } from './vendors/vendors.module';
-import { PropertiesModule } from './properties/properties.module';
 import { WorkLogsModule } from './work-logs/work-logs.module';
 import { VehiclesModule } from './vehicles/vehicles.module';
 import { RealtimeModule } from './realtime/realtime.module';
@@ -24,15 +23,11 @@ import { CarviorModule } from './carvior/carvior.module';
 import { TenantBrandingModule } from './tenants/tenant-branding.module';
 import { WashModule } from './wash/wash.module';
 import { VehiclePhotosModule } from './vehicle-photos/vehicle-photos.module';
-import { CondolenceModule } from './condolence/condolence.module';
 import { NoticesModule } from './notices/notices.module';
 import { TelegramModule } from './telegram/telegram.module';
-import { DealerFeesModule } from './dealer-fees/dealer-fees.module';
 import { ApprovalsModule } from './approvals/approvals.module';
 import { AdsModule } from './ads/ads.module';
 import { ParkBoardModule } from './parkboard/parkboard.module';
-import { PayrollModule } from './payroll/payroll.module';
-import { MonitoringModule } from './monitoring/monitoring.module';
 import { PrepScheduleModule } from './prep-schedule/prep-schedule.module';
 import { ParkingLayoutModule } from './parking-layout/parking-layout.module';
 import { StockAgeModule } from './stock-age/stock-age.module';
@@ -63,7 +58,6 @@ import { RolesGuard } from './auth/roles.guard';
     SalePriceModule,
     ParkingModule,
     VendorsModule,
-    PropertiesModule,
     WorkLogsModule,
     VehiclesModule,
     RealtimeModule,
@@ -74,16 +68,12 @@ import { RolesGuard } from './auth/roles.guard';
     TenantBrandingModule,
     WashModule,
     VehiclePhotosModule,
-    CondolenceModule,
     NoticesModule,
     TelegramModule,
     CleaningModule,
-    DealerFeesModule,
     ApprovalsModule,
     AdsModule,
     ParkBoardModule,
-    PayrollModule,
-    MonitoringModule,
     ReferralModule,
     PrepScheduleModule,
     ParkingLayoutModule,

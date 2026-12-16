@@ -12,11 +12,6 @@ export type ModuleKey =
   | 'ad'
   | 'purchaseIntake'
   | 'stockFinance'
-  | 'dealerFee'
   | 'vendor'
-  | 'property'
-  | 'payroll'
   | 'cleaning'
-  | 'condolence'
-  | 'monitoring'
   | 'chat';

@@ -321,56 +321,6 @@ export interface ApprovalDocument {
   createdAt: string;
 }
 
-/** 상조회비를 어떻게 받는가 */
-export type DealerFeeMethod = 'AUTO' | 'DIRECT' | 'CANCELED';
-
-export const DEALER_FEE_METHOD_LABEL: Record<DealerFeeMethod, string> = {
-  AUTO: '자동이체',
-  DIRECT: '직접이체',
-  CANCELED: '자동이체 해지',
-};
-
-/**
- * 신차영업소 상조회비 납부현황 한 줄.
- *
- * 이체날짜·기한은 꼴이 제각각이라(매달5일 / 10-01 / 매달1일고정 / 직접이체)
- * 날짜형이 아니라 적힌 그대로 둔다.
- */
-export interface DealerFeeAccount {
-  id: string;
-  dealerName: string; // 업체명
-  managerName: string; // 담당자
-  managerPhone: string; // 담당연락처
-  startedOn: string | null; // 거래시작일
-  bank: string;
-  accountHolder: string; // 예금주
-  accountNumber: string; // 자동이체계좌
-  transferDay: string; // 자동이체날짜 — 적힌 그대로
-  /** 위 문장에서 뽑아낸 이체일(1~31). 0이면 정해진 날이 없다 */
-  transferDayOfMonth: number;
-  monthlyFee: number; // 매달 회비(원)
-  feeNote: string; // 정액이 아닐 때 적어두는 말
-  method: DealerFeeMethod;
-  autoTransferUntil: string; // 자동이체기한
-  note: string; // 비고
-  memo: string;
-  /**
-   * 사진 한 장 — 명함·간판·약정서처럼 글로 못 적는 것.
-   *
-   * 한 장만 받는다. 여러 장을 받으면 어느 게 지금 맞는 것인지 아무도 모른다.
-   */
-  photo: string;
-  active: boolean; // 거래중
-  createdAt: string;
-  updatedAt: string;
-
-  /**
-   * 업체명에서 뽑은 제조사 — 서버가 볼 때마다 낸다(따로 적게 하면 업체명과 어긋난다).
-   * 못 알아본 곳은 null. 화면에서 '기타'로 묶는다.
-   */
-  brand?: string | null;
-}
-
 /** 제조사 이름 — 서버 dealer-match.ts 의 key 와 짝이다. 보여주기용이라 여기만 고치면 된다. */
 export const DEALER_BRAND_LABEL: Record<string, string> = {
   hyundai: '현대',
@@ -1135,70 +1085,6 @@ export interface LeaseContract {
   updatedAt: string;
 }
 
-/**
- * 우리가 어느 쪽인가 — 빌려 쓰는 자리인지, 빌려준 자리인지.
- * 월세·보증금이 나가는 돈인지 들어오는 돈인지가 여기서 갈린다.
- */
-export const PROPERTY_SIDES = ['임차', '임대'] as const;
-
-/** 자리에 달마다 나가는 돈의 종류 */
-export const PROPERTY_COST_KINDS = ['월세', '관리비', '주차 임대료', '전기·수도', '보험료', '기타'] as const;
-export const PROPERTY_COST_METHODS = ['자동이체', '직접이체'] as const;
-
-/**
- * 자리마다 달마다 나가는 돈.
- * 금액은 부가세까지 더한 '실제로 빠져나가는 돈'으로 적는다 — 통장에서 나간 돈과 맞춰야
- * 매달 다시 계산하지 않는다.
- */
-export interface PropertyCost {
-  id: string;
-  propertyId: string;
-  kind: string;
-  amount: number; // 원(부가세 포함)
-  /** 대당 단가 · 대수 — 둘 다 적으면 금액은 곱한 값으로 서버가 낸다 */
-  unitPrice: number;
-  units: number;
-  payDay: number; // 내는 날. 0이면 정해진 날 없음
-  method: string; // 자동이체 / 직접이체
-  payee: string; // 받는 곳
-  account: string; // 은행·계좌
-  memo: string;
-  active: boolean;
-  createdAt: string;
-  updatedAt: string;
-}
-
-/** 부동산 용도 — 자주 쓰는 것을 미리 골라둔다 */
-export const PROPERTY_USAGES = ['사무실', '주차장', '창고', '전시장', '기타'] as const;
-
-/**
- * 부동산 — 사무실·주차장·창고로 쓰는 자리. 대표만 본다.
- * 보증금·월세는 원 단위다.
- */
-export interface Property {
-  id: string;
-  name: string;
-  /** 임차 = 우리가 빌려 쓴다(돈이 나간다) · 임대 = 우리가 빌려준다(돈이 들어온다) */
-  side: string;
-  /** 그 자리에 달마다 나가는 돈 합계(원) — 서버가 볼 때마다 더해서 내준다 */
-  monthlyCost?: number;
-  usage: string;
-  address: string;
-  ownerName: string; // 임대인
-  ownerPhone: string;
-  deposit: number; // 보증금(원)
-  monthlyRent: number; // 월세(원)
-  /** 월세 내는 날(1~31). 0이면 정해진 날이 없다 */
-  payDay: number;
-  startOn: string | null;
-  endOn: string | null;
-  memo: string;
-  /** 계약이 끝났으면 내린다 — 지우지 않는다(지난 계약도 기록이다) */
-  active: boolean;
-  createdAt: string;
-  updatedAt: string;
-}
-
 /** 거래처 담당자 한 사람 — 한 곳에 여럿이다(메인팀장·하부세척·픽업이 따로) */
 export interface VendorContact {
   id: string;
@@ -1206,31 +1092,6 @@ export interface VendorContact {
   name: string;
   phone: string;
   sort: number;
-}
-
-/**
- * 인건비 한 줄.
- *
- * 실 이체액은 담지 않는다 — 급여에서 공제를 빼고 식대를 더하면 나오는 값이라,
- * 저장해 두면 금액을 고쳤을 때 둘이 어긋난다.
- */
-export interface PayrollEntry {
-  id: string;
-  name: string;
-  position: string;
-  monthlyPay: number; // 급여(원)
-  /** 인센티브(원) — 급여와 따로 둔다. 섞어 적으면 기본급이 얼마였는지 못 되짚는다 */
-  incentive: number;
-  companyDeduction: number; // 회사공제(원)
-  selfDeduction: number; // 본인공제(원)
-  mealAllowance: number; // 식대(원)
-  /** 공제를 누가 지는가 — '본인all' / '세금 all 회사부담' / '공제없음' */
-  burden: string;
-  memo: string;
-  /** 그만두면 내린다 — 지우지 않는다(지난 달 인건비다) */
-  active: boolean;
-  createdAt: string;
-  updatedAt: string;
 }
 
 export interface Vendor {
