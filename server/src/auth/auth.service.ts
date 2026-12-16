@@ -859,11 +859,28 @@ export class AuthService {
     const target = normalizeCompanyName(company);
     if (!target) return null;
 
+    /*
+      carviorCompany 가 비어 있는 상사는 `name` 으로도 맞춰 본다.
+
+      carvior.store 계정 설정의 소속 칸은 등록된 상사 목록에서 고르게 되어 있는데,
+      그 목록은 carviorCompany 가 비어 있으면 **상사 이름을 대신 내보낸다**
+       (carvior-back 의 BizService.shopNames). 여기서 carviorCompany 있는 상사만 보면,
+      목록에 떠 있는데 고르면 안 되는 이름이 섞이게 된다 — 고르신 분께는
+      "소속으로 열려 있는 상사를 찾지 못했습니다" 만 뜨고, 왜 그런지 알 길이 없다.
+      목록이 내보낸 값은 전부 실제로 맞아야 한다.
+
+      carviorCompany 가 적혀 있으면 그것만 본다 — 상사가 직접 걸어 둔 값이 이름보다
+      앞선다. 안 그러면 "애니원모터스" 로 걸어 둔 상사가 옛 이름으로도 열린다.
+    */
     const shops = await this.control.tenant.findMany({
-      where: { active: true, carviorCompany: { not: null } },
+      where: { active: true },
       select: { id: true, name: true, carviorCompany: true },
     });
-    const matched = shops.filter((t) => normalizeCompanyName(t.carviorCompany) === target);
+    const matched = shops.filter((t) =>
+      t.carviorCompany?.trim()
+        ? normalizeCompanyName(t.carviorCompany) === target
+        : normalizeCompanyName(t.name) === target,
+    );
 
     if (matched.length > 1) {
       /*
