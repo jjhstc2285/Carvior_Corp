@@ -38,6 +38,14 @@ export const REALTIME_EVENT = {
    * 검차 목록까지 다시 받는다.
    */
   inspectionNew: 'inspection:new',
+  /**
+   * 이미 접수된 우리 상사 건이 바뀌었다 — 평가사가 시간을 조율했거나, 담당이
+   * 붙었거나, 취소됐다.
+   *
+   * 접수(inspection:new)와 따로 두는 이유: 화면에 띄우는 글이 다르다. 새 건은
+   * "들어왔다"면 되지만 변경은 "무엇이 바뀌었는지"를 적어야 쓸모가 있다.
+   */
+  inspectionChanged: 'inspection:changed',
 } as const;
 
 export type RealtimeEvent = (typeof REALTIME_EVENT)[keyof typeof REALTIME_EVENT];

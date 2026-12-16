@@ -71,10 +71,35 @@ export default function RealtimeToasts({
       );
     });
 
+    /*
+      검차 변경 — 평가사가 차주와 시간을 조율했거나, 담당이 붙었거나, 취소됐다.
+
+      무엇이 바뀌었는지를 본문 맨 앞에 둔다. "변경되었습니다" 한 줄만 보여주면
+      목록을 열어 전후를 외워 두지 않은 채로 비교해야 한다 — 그러느니 안 보는 게 낫다.
+    */
+    const offInspectionChange = onSocketEvent<{
+      carNumber?: string;
+      changed?: string[];
+      preferredDateTime?: string;
+      driverName?: string;
+    }>(SOCKET_EVENT.inspectionChanged, payload => {
+      const car = (payload?.carNumber ?? '').trim();
+      const what = (payload?.changed ?? []).filter(Boolean).join(' · ');
+      const now = [payload?.preferredDateTime?.trim(), payload?.driverName?.trim()]
+        .filter(Boolean)
+        .join(' · ');
+      push(
+        'inspection',
+        car && car !== '미정' ? `검차 변경 · ${car}` : '검차 변경',
+        [what, now].filter(Boolean).join(' → ') || '검차 건이 변경되었습니다.',
+      );
+    });
+
     return () => {
       offNotification();
       offChat();
       offInspection();
+      offInspectionChange();
     };
   }, []);
 

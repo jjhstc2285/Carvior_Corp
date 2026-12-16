@@ -166,6 +166,8 @@ export default function InspectionModule({ role }: { role: 'EMPLOYEE' | 'ADMIN' 
     안 됐으므로 집계가 바뀔 일이 없다 — 접수가 몰릴 때 쓸데없이 두 번 부른다.
   */
   useEffect(() => onSocketEvent(SOCKET_EVENT.inspectionNew, () => void load()), [load]);
+  // 평가사가 시간을 조율하거나 담당이 바뀐 것도 같은 목록에 반영한다.
+  useEffect(() => onSocketEvent(SOCKET_EVENT.inspectionChanged, () => void load()), [load]);
 
   /*
     목록을 다시 받아 오면 서랍이 보던 건도 새 값으로 바꿔 준다.

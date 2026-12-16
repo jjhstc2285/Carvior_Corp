@@ -21,6 +21,8 @@ export const SOCKET_EVENT = {
   purchaseIntake: 'purchase:intake',
   /** 카비어에 우리 상사 앞으로 새 검차가 접수됐다 */
   inspectionNew: 'inspection:new',
+  /** 우리 상사 검차 건이 바뀌었다 — 평가사 시간 조율·담당 배정·취소 */
+  inspectionChanged: 'inspection:changed',
 } as const;
 
 export type SocketEvent = (typeof SOCKET_EVENT)[keyof typeof SOCKET_EVENT];
