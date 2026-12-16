@@ -91,7 +91,29 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
   if (res.status === 204) return undefined as T;
 
   const text = await res.text();
-  const data: unknown = text ? JSON.parse(text) : null;
+
+  /*
+    JSON 이 아닌 답이 올 때가 있다 — 그걸 그대로 JSON.parse 에 넣으면 안 된다.
+
+    서버(pm2)가 안 떠 있으면 앞단 Apache 가 자기 503 **HTML** 을 내준다. 전에는 그게
+    JSON.parse 로 들어가서, 로그인 화면에 Unexpected token '<', "<!DOCTYPE "...
+    is not valid JSON 이 떴다. 보는 쪽에서는 아이디를 잘못 쳤는지 서버가 죽었는지
+    알 수가 없고, 개발자가 봐도 한참 걸린다.
+
+    여기서 상태 코드로 갈라 말해 준다. 502·503·504 는 "서버가 지금 안 떠 있다"는
+    뜻이고, 그 밖의 글자 답은 중간에 뭔가가 가로챈 것이다.
+  */
+  let data: unknown = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      if (res.status === 502 || res.status === 503 || res.status === 504) {
+        throw new ApiError(res.status, '서버가 잠시 멈춰 있습니다. 1~2분 뒤 다시 눌러 주세요.');
+      }
+      throw new ApiError(res.status, `서버에서 알 수 없는 답이 왔습니다. (${res.status})`);
+    }
+  }
 
   if (!res.ok) {
     const message = extractMessage(data) ?? `요청에 실패했습니다. (${res.status})`;
