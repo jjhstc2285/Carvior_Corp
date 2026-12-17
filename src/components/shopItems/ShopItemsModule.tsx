@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle, Car, Check, FileText, Pencil, RefreshCw, Search, ShieldCheck, Users,
+  AlertTriangle, Car, Check, Pencil, RefreshCw, Search, ShieldCheck, UserPlus, Users, X,
 } from 'lucide-react';
 import { api } from '../../lib/api';
 
@@ -55,6 +55,13 @@ interface ShopItems {
   rows: ShopRow[];
 }
 
+interface Applicant {
+  id: number;
+  name: string | null;
+  phone: string | null;
+  companyName: string | null;
+}
+
 type KindFilter = 'all' | 'item' | 'booking';
 
 /** 왜 비었는지 — 빈 표만 띄우면 고장인지 자료가 없는 건지 알 수가 없다. */
@@ -107,6 +114,8 @@ export default function ShopItemsModule() {
   const [kind, setKind] = useState<KindFilter>('all');
   const [owner, setOwner] = useState('all');
   const [q, setQ] = useState('');
+  const [applicants, setApplicants] = useState<Applicant[]>([]);
+  const [reviewing, setReviewing] = useState<number | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -120,9 +129,35 @@ export default function ShopItemsModule() {
     }
   }, []);
 
+  /*
+    소속 신청은 따로 읽는다 — 매물이 못 떠도(번호 미등록 등) 신청은 보여야 한다.
+    여기서 승인하면 바로 아래 표에 그분 차가 늘어난다. 한 화면에서 원인과 결과가
+    보여야 "승인했는데 왜 안 뜨지"가 안 생긴다.
+  */
+  const loadApplicants = useCallback(async () => {
+    try {
+      setApplicants(await api<Applicant[]>('/carvior/shop-applicants'));
+    } catch {
+      setApplicants([]);
+    }
+  }, []);
+
+  const review = async (id: number, name: string, action: 'approve' | 'reject') => {
+    setReviewing(id);
+    try {
+      await api(`/carvior/shop-applicants/${id}`, { method: 'PATCH', body: { action } });
+      await Promise.all([loadApplicants(), load()]);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : `${name} 처리에 실패했습니다.`);
+    } finally {
+      setReviewing(null);
+    }
+  };
+
   useEffect(() => {
     void load();
-  }, [load]);
+    void loadApplicants();
+  }, [load, loadApplicants]);
 
   const rows = useMemo(() => {
     const all = data?.rows ?? [];
@@ -177,7 +212,7 @@ export default function ShopItemsModule() {
           )}
         </div>
         <button
-          onClick={() => void load()}
+          onClick={() => { void load(); void loadApplicants(); }}
           disabled={loading}
           className="flex items-center gap-1 rounded-xl bg-white px-3 py-2 text-xs font-semibold text-slate-500 ring-1 ring-slate-200 hover:ring-indigo-300 disabled:opacity-50"
         >
@@ -203,6 +238,57 @@ export default function ShopItemsModule() {
                 <BizNumberEditor current="" onSaved={() => void load()} />
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/*
+        소속 신청 — 승인해야 그분 차가 아래 표에 들어온다.
+
+        전에는 이 승인을 카비어 대시보드에서만 할 수 있었다. 상사에서 "우리 직원"을
+        보는 자리는 비즈인데 승인만 다른 제품으로 가라고 하면, 대표님이 직원 하나
+        받을 때마다 두 제품을 오가야 한다 — 게다가 그쪽은 카비어 운영자 화면이다.
+      */}
+      {applicants.length > 0 && (
+        <div className="rounded-2xl bg-white p-4 ring-1 ring-indigo-200">
+          <p className="flex items-center gap-1.5 text-sm font-bold text-slate-800">
+            <UserPlus size={15} className="text-indigo-500" />
+            소속 신청 {applicants.length}건
+          </p>
+          <p className="mt-0.5 text-xs text-slate-500">
+            승인하시면 그분이 카비어에 올린 차와 신청한 검차가 아래 목록에 들어옵니다.
+          </p>
+          <div className="mt-3 space-y-2">
+            {applicants.map(a => (
+              <div
+                key={a.id}
+                className="flex flex-wrap items-center gap-2 rounded-xl bg-slate-50 px-3 py-2.5"
+              >
+                <span className="text-sm font-semibold text-slate-800">{a.name ?? '이름 없음'}</span>
+                {a.phone && <span className="text-xs text-slate-500">{a.phone}</span>}
+                {a.companyName && (
+                  <span className="rounded bg-white px-1.5 py-0.5 text-[11px] text-slate-500 ring-1 ring-slate-200">
+                    {a.companyName}
+                  </span>
+                )}
+                <div className="ml-auto flex gap-1.5">
+                  <button
+                    onClick={() => void review(a.id, a.name ?? '', 'approve')}
+                    disabled={reviewing === a.id}
+                    className="flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-indigo-500 disabled:opacity-50"
+                  >
+                    <Check size={12} /> 승인
+                  </button>
+                  <button
+                    onClick={() => void review(a.id, a.name ?? '', 'reject')}
+                    disabled={reviewing === a.id}
+                    className="flex items-center gap-1 rounded-lg bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-500 ring-1 ring-slate-200 hover:ring-rose-300 disabled:opacity-50"
+                  >
+                    <X size={12} /> 거절
+                  </button>
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       )}
@@ -248,98 +334,27 @@ export default function ShopItemsModule() {
         </div>
       </div>
 
-      <div className="overflow-x-auto rounded-2xl bg-white ring-1 ring-slate-200">
-        <table className="w-full min-w-[1100px] text-left text-xs">
-          <thead className="bg-slate-50/80 text-[11px] font-semibold text-slate-500">
-            <tr>
-              <th className="px-3 py-2.5">구분</th>
-              <th className="px-3 py-2.5">차량번호</th>
-              <th className="px-3 py-2.5">사진</th>
-              <th className="px-3 py-2.5">차명 · 메모</th>
-              <th className="px-3 py-2.5 text-center">무사고</th>
-              <th className="px-3 py-2.5 text-center">성능</th>
-              <th className="px-3 py-2.5 text-center">년식</th>
-              <th className="px-3 py-2.5 text-right">주행</th>
-              <th className="px-3 py-2.5 text-center">연료</th>
-              <th className="px-3 py-2.5 text-center">미션</th>
-              <th className="px-3 py-2.5 text-center">색상</th>
-              <th className="px-3 py-2.5 text-right">가격</th>
-              <th className="px-3 py-2.5">담당자</th>
-              <th className="px-3 py-2.5 text-center">등록</th>
-            </tr>
-          </thead>
-          <tbody>
-            {loading && (
-              <tr><td colSpan={14} className="px-3 py-10 text-center text-slate-400">불러오는 중…</td></tr>
-            )}
-            {!loading && rows.length === 0 && (
-              <tr>
-                <td colSpan={14} className="px-3 py-10 text-center text-slate-400">
-                  {data?.rows.length ? '찾는 차가 없습니다.' : '아직 올라온 차가 없습니다.'}
-                </td>
-              </tr>
-            )}
-            {!loading && rows.map(r => (
-              <tr key={`${r.kind}-${r.id}`} className="border-b border-slate-100 last:border-0 hover:bg-slate-50/60">
-                <td className="whitespace-nowrap px-3 py-2.5">
-                  <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                    r.kind === 'item' ? 'bg-indigo-50 text-indigo-600' : 'bg-emerald-50 text-emerald-600'
-                  }`}>
-                    {r.kind === 'item' ? '매물' : '검차'}
-                  </span>
-                </td>
-                <td className="whitespace-nowrap px-3 py-2.5 font-semibold text-slate-700">
-                  {r.carNumber ?? <span className="text-slate-300">미정</span>}
-                </td>
-                <td className="px-3 py-2.5">
-                  {r.photo
-                    ? <img src={r.photo} alt="" loading="lazy" className="h-10 w-14 rounded object-cover" />
-                    : <div className="flex h-10 w-14 items-center justify-center rounded bg-slate-100 text-slate-300">
-                        <Car size={14} />
-                      </div>}
-                </td>
-                <td className="px-3 py-2.5">
-                  <p className="font-medium text-slate-800">{r.title ?? '-'}</p>
-                  {r.kind === 'booking'
-                    ? <p className="mt-0.5 text-[11px] text-slate-400">
-                        {r.visitAt ? `방문 ${r.visitAt}` : ''}{r.driver ? ` · ${r.driver}` : ''}
-                      </p>
-                    : r.memo && <p className="mt-0.5 line-clamp-1 text-[11px] text-slate-400">{r.memo}</p>}
-                </td>
-                <td className="px-3 py-2.5 text-center">
-                  {r.kind === 'booking'
-                    ? <span className="text-slate-300">-</span>
-                    : r.accident
-                      ? <span className="text-[11px] font-semibold text-rose-500">사고</span>
-                      : <span className="text-[11px] font-semibold text-slate-500">무사고</span>}
-                </td>
-                <td className="px-3 py-2.5 text-center">
-                  {r.hasReport
-                    ? <ShieldCheck size={14} className="mx-auto text-emerald-500" />
-                    : <FileText size={14} className="mx-auto text-slate-200" />}
-                </td>
-                <td className="whitespace-nowrap px-3 py-2.5 text-center text-slate-600">{r.year ?? '-'}</td>
-                <td className="whitespace-nowrap px-3 py-2.5 text-right text-slate-600">
-                  {r.mileage == null ? '-' : `${r.mileage.toLocaleString()}km`}
-                </td>
-                <td className="whitespace-nowrap px-3 py-2.5 text-center text-slate-600">{r.fuel ?? '-'}</td>
-                <td className="whitespace-nowrap px-3 py-2.5 text-center text-slate-600">{r.transmission ?? '-'}</td>
-                <td className="whitespace-nowrap px-3 py-2.5 text-center text-slate-600">{r.color ?? '-'}</td>
-                <td className="whitespace-nowrap px-3 py-2.5 text-right font-semibold text-slate-800">
-                  {manWon(r.price)}
-                </td>
-                <td className="whitespace-nowrap px-3 py-2.5">
-                  <span className="flex items-center gap-1 text-slate-600">
-                    <Users size={11} className="text-slate-300" />
-                    {r.ownerName ?? '-'}
-                  </span>
-                </td>
-                <td className="whitespace-nowrap px-3 py-2.5 text-center text-slate-400">{shortDate(r.at)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      {/*
+        카드로 깐다 — 표가 아니라.
+
+        처음엔 상사에서 쓰시던 한 줄 표를 그대로 옮겼는데, 칸이 열넷이라 가로로 한참
+        밀렸고 사진이 엄지손톱만 했다. 이 목록에서 사람이 하는 일은 값을 대조하는 게
+        아니라 "어떤 차가 우리 상사에 있나"를 훑는 것이다 — 그러면 사진이 커야 한다.
+        carvior.store 마이페이지·차 구경하기와 같은 모양이라 오가도 눈이 안 바뀐다.
+      */}
+      {loading ? (
+        <p className="rounded-2xl bg-white px-4 py-16 text-center text-sm text-slate-400 ring-1 ring-slate-200">
+          불러오는 중…
+        </p>
+      ) : rows.length === 0 ? (
+        <p className="rounded-2xl bg-white px-4 py-16 text-center text-sm text-slate-400 ring-1 ring-slate-200">
+          {data?.rows.length ? '찾는 차가 없습니다.' : '아직 올라온 차가 없습니다.'}
+        </p>
+      ) : (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          {rows.map(r => <ShopCard key={`${r.kind}-${r.id}`} row={r} />)}
+        </div>
+      )}
 
       {!loading && rows.length > 0 && (
         <p className="text-right text-[11px] text-slate-400">{rows.length}건</p>
@@ -427,6 +442,74 @@ function BizNumberEditor({ current, onSaved }: { current: string; onSaved: () =>
         )}
       </div>
       {err && <p className="text-[11px] font-semibold text-rose-600">{err}</p>}
+    </div>
+  );
+}
+
+/** 매물·검차가 같은 모양으로 깔린다 — 상사에서 보기엔 둘 다 "우리 차"다. */
+function ShopCard({ row: r }: { row: ShopRow }) {
+  const spec = [r.year, r.mileage != null ? `${r.mileage.toLocaleString()}km` : null, r.fuel, r.transmission]
+    .filter(Boolean)
+    .join(' · ');
+
+  return (
+    <div className="flex flex-col overflow-hidden rounded-2xl bg-white ring-1 ring-slate-200">
+      <div className="relative aspect-[4/3] bg-slate-100">
+        {r.photo ? (
+          <img src={r.photo} alt="" loading="lazy" className="h-full w-full object-cover" />
+        ) : (
+          <div className="flex h-full w-full items-center justify-center text-slate-300">
+            <Car size={36} />
+          </div>
+        )}
+        <span
+          className={`absolute left-2 top-2 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+            r.kind === 'item' ? 'bg-indigo-600 text-white' : 'bg-emerald-600 text-white'
+          }`}
+        >
+          {r.kind === 'item' ? '매물' : '검차'}
+        </span>
+        {/* 진단이 붙은 차는 한눈에 — 상사에서 값을 매길 때 가장 먼저 보는 것이다 */}
+        {r.hasReport && (
+          <span className="absolute right-2 top-2 flex items-center gap-0.5 rounded-full bg-white/95 px-2 py-0.5 text-[10px] font-bold text-emerald-600">
+            <ShieldCheck size={10} /> 진단
+          </span>
+        )}
+      </div>
+
+      <div className="flex flex-1 flex-col gap-1 p-3">
+        <p className="truncate text-sm font-bold text-slate-900">{r.title ?? '차명 미정'}</p>
+        <p className="text-[11px] text-slate-400">
+          {r.carNumber ?? <span className="text-slate-300">번호 미정</span>}
+          {spec && ` · ${spec}`}
+        </p>
+
+        {/* 검차는 언제 누가 가는지가 값보다 중요하다 */}
+        {r.kind === 'booking' && (r.visitAt || r.driver) && (
+          <p className="text-[11px] text-slate-500">
+            {r.visitAt ? `방문 ${String(r.visitAt).slice(0, 16).replace('T', ' ')}` : ''}
+            {r.driver ? ` · ${r.driver}` : ''}
+          </p>
+        )}
+        {r.kind === 'item' && r.memo && (
+          <p className="line-clamp-1 text-[11px] text-slate-400">{r.memo}</p>
+        )}
+
+        <p className="mt-0.5 text-base font-black leading-none text-indigo-600">
+          {r.price == null ? <span className="text-sm text-slate-300">가격 미정</span> : manWon(r.price)}
+        </p>
+
+        <div className="mt-auto flex items-center gap-1 pt-2 text-[11px] text-slate-400">
+          <Users size={11} className="shrink-0" />
+          <span className="truncate">{r.ownerName ?? '-'}</span>
+          {!r.accident && r.kind === 'item' && (
+            <span className="ml-auto shrink-0 font-semibold text-slate-500">무사고</span>
+          )}
+          <span className={r.kind === 'item' && !r.accident ? 'shrink-0' : 'ml-auto shrink-0'}>
+            {shortDate(r.at)}
+          </span>
+        </div>
+      </div>
     </div>
   );
 }

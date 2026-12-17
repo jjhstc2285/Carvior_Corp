@@ -318,6 +318,17 @@ export type CarviorShopItems = {
   rows: CarviorShopRow[];
 };
 
+
+/** 우리 상사로 온 소속 신청 한 줄. */
+export type CarviorShopApplicant = {
+  id: number;
+  name: string | null;
+  phone: string | null;
+  email: string | null;
+  companyName: string | null;
+  createdAt: string | null;
+};
+
 export interface CarviorUserLookup {
   found: boolean;
   /** carvior 회원번호 — 표로 넘어오신 분을 가리는 열쇠(`CARVIOR:<번호>`). */
@@ -788,6 +799,75 @@ export class CarviorService {
     return { bizNumber: digits };
   }
 
+  /**
+   * 우리 상사 사업자등록번호 — 소속 신청을 다루는 자리에서 공통으로 쓴다.
+   *
+   * ⚠ 늘 테넌트에서 읽는다. 브라우저가 보낸 번호를 그대로 쓰면 아무 번호나 적어 넣고
+   *   남의 상사 신청자 명단을 꺼내 보거나, 그 사람을 자기 밑으로 끌어올 수 있다.
+   */
+  private async myBizNumber(): Promise<string> {
+    const tenantId = currentTenantId();
+    if (tenantId == null) return '';
+    const t = await this.control.tenant.findUnique({
+      where: { id: tenantId },
+      select: { carviorBizNumber: true },
+    });
+    return (t?.carviorBizNumber ?? '').replace(/[^0-9]/g, '');
+  }
+
+  /** 우리 상사로 온 소속 신청. 번호가 아직 없으면 빈 목록 — 막는 것이 아니라 없는 것이다. */
+  async shopApplicants(): Promise<CarviorShopApplicant[]> {
+    if (!this.lookupKey) return [];
+    const biz = await this.myBizNumber();
+    if (biz.length < 10) return [];
+
+    try {
+      const res = await fetch(
+        `${this.baseUrl}/api/v1/internal/biz/shop-applicants?bizNumber=${encodeURIComponent(biz)}`,
+        { headers: { 'x-internal-key': this.lookupKey }, signal: AbortSignal.timeout(10_000) },
+      );
+      if (!res.ok) {
+        this.logger.warn(`carvior 소속 신청 조회가 거절됐습니다(${res.status}).`);
+        return [];
+      }
+      const body = (await res.json()) as { rows?: CarviorShopApplicant[] };
+      return body.rows ?? [];
+    } catch (e) {
+      this.logger.warn(`carvior 에 소속 신청을 묻지 못했습니다: ${(e as Error).message}`);
+      return [];
+    }
+  }
+
+  /**
+   * 소속 승인·거절.
+   *
+   * 승인하면 그분이 carvior.store 에 올린 매물과 신청한 검차가 상사매물에 들어온다.
+   * 거절해도 그분 계정은 그대로다 — 우리 상사 사람이 아니라고 표시할 뿐이다.
+   */
+  async reviewShopApplicant(id: number, action: 'approve' | 'reject'): Promise<unknown> {
+    if (!this.lookupKey) {
+      throw new ServiceUnavailableException('카비어 연동이 아직 열려 있지 않습니다.');
+    }
+    const biz = await this.myBizNumber();
+    if (biz.length < 10) {
+      throw new BadRequestException(
+        '이 상사에 사업자등록번호가 없습니다. 상사매물 화면에서 먼저 등록해 주세요.',
+      );
+    }
+
+    const res = await fetch(`${this.baseUrl}/api/v1/internal/biz/shop-applicants/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', 'x-internal-key': this.lookupKey },
+      body: JSON.stringify({ bizNumber: biz, action }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const body = (await res.json().catch(() => null)) as { message?: string } | null;
+    if (!res.ok) {
+      throw new BadRequestException(body?.message ?? '처리하지 못했습니다.');
+    }
+    return body;
+  }
+
   async findInspections(limit = 100): Promise<CarviorInspection[]> {
     const c = await this.creds();
     const res = await this.get(
@@ -1228,6 +1308,23 @@ export class CarviorController {
   @Patch('shop-biz-number')
   setShopBizNumber(@Body() body: { bizNumber?: string }) {
     return this.carvior.setShopBizNumber(body?.bizNumber ?? '');
+  }
+
+  /** 우리 상사로 온 소속 신청 — 전 직원이 본다(누가 들어오려 하는지는 숨길 일이 아니다). */
+  @Get('shop-applicants')
+  shopApplicants() {
+    return this.carvior.shopApplicants();
+  }
+
+  /** 소속 승인·거절 — 관리자(대표님·사무장님)만. */
+  @Roles(Role.ADMIN)
+  @Patch('shop-applicants/:id')
+  reviewShopApplicant(@Param('id') id: string, @Body() body: { action?: 'approve' | 'reject' }) {
+    const action = body?.action;
+    if (action !== 'approve' && action !== 'reject') {
+      throw new BadRequestException('승인 또는 거절만 할 수 있습니다.');
+    }
+    return this.carvior.reviewShopApplicant(Number(id), action);
   }
 
   /** 그 주소·날짜에 갈 수 있는 평가사가 있는 시간대 */
