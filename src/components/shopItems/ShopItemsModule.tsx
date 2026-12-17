@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle, Car, Check, Pencil, RefreshCw, Search, ShieldCheck, UserPlus, Users, X,
+  AlertTriangle, Car, Check, Pencil, RefreshCw, Search, ShieldCheck, UserPlus, X,
 } from 'lucide-react';
 import { api } from '../../lib/api';
 
@@ -51,6 +51,8 @@ interface ShopItems {
   canEdit: boolean;
   reason?: string;
   bizNumber: string;
+  /** 이 날짜 뒤의 건만 왔다 */
+  since?: string;
   members: { id: number; name: string }[];
   rows: ShopRow[];
 }
@@ -337,10 +339,10 @@ export default function ShopItemsModule() {
       {/*
         카드로 깐다 — 표가 아니라.
 
-        처음엔 상사에서 쓰시던 한 줄 표를 그대로 옮겼는데, 칸이 열넷이라 가로로 한참
-        밀렸고 사진이 엄지손톱만 했다. 이 목록에서 사람이 하는 일은 값을 대조하는 게
-        아니라 "어떤 차가 우리 상사에 있나"를 훑는 것이다 — 그러면 사진이 커야 한다.
-        carvior.store 마이페이지·차 구경하기와 같은 모양이라 오가도 눈이 안 바뀐다.
+        칸을 열넷 늘어놓은 표였다가, 사진을 키우려고 카드로 깔았다가, 상사에서 쓰시던
+        모양으로 돌아왔다 — 한 줄에 한 대. 칸은 다섯이면 되고(사진·차량·가격·담당자·
+        등록일), 사진은 왼쪽에 외관 한 장만 둔다. 카드는 줄마다 높이가 달라져서 위에서
+        아래로 훑는 눈을 자꾸 세웠다.
       */}
       {loading ? (
         <p className="rounded-2xl bg-white px-4 py-16 text-center text-sm text-slate-400 ring-1 ring-slate-200">
@@ -351,13 +353,23 @@ export default function ShopItemsModule() {
           {data?.rows.length ? '찾는 차가 없습니다.' : '아직 올라온 차가 없습니다.'}
         </p>
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-          {rows.map(r => <ShopCard key={`${r.kind}-${r.id}`} row={r} />)}
+        <div className="overflow-hidden rounded-2xl bg-white ring-1 ring-slate-200">
+          {/* 머리 줄은 칸이 넉넉할 때만 — 좁으면 값이 제목 밑으로 내려가서 머리가 맞지 않는다 */}
+          <div className="hidden items-center gap-3 border-b border-slate-100 bg-slate-50/60 px-3 py-2 text-[11px] font-semibold text-slate-400 lg:flex">
+            <span className="w-[92px] shrink-0">사진</span>
+            <span className="min-w-0 flex-1">차량</span>
+            <span className="w-24 shrink-0 text-right">가격</span>
+            <span className="w-24 shrink-0 text-right">담당자</span>
+            <span className="w-16 shrink-0 text-right">등록일</span>
+          </div>
+          {rows.map(r => <ShopLine key={`${r.kind}-${r.id}`} row={r} />)}
         </div>
       )}
 
       {!loading && rows.length > 0 && (
-        <p className="text-right text-[11px] text-slate-400">{rows.length}건</p>
+        <p className="text-right text-[11px] text-slate-400">
+          {rows.length}건{data?.since ? ` · ${data.since.replace(/-/g, '.')} 이후` : ''}
+        </p>
       )}
     </div>
   );
@@ -446,70 +458,73 @@ function BizNumberEditor({ current, onSaved }: { current: string; onSaved: () =>
   );
 }
 
-/** 매물·검차가 같은 모양으로 깔린다 — 상사에서 보기엔 둘 다 "우리 차"다. */
-function ShopCard({ row: r }: { row: ShopRow }) {
+/**
+ * 한 줄에 한 대 — 상사에서 쓰시던 표와 같은 모양.
+ *
+ * 카드로 깔아 봤더니, 한 줄에 네 대씩 들어가는 대신 줄마다 높이가 들쭉날쭉했다.
+ * 상사에서 이 목록으로 하는 일은 "우리 차가 몇 대고 뭐가 있나"를 위에서 아래로
+ * 훑는 것이라, 눈이 한 세로줄을 따라가야 빠르다. 사진은 왼쪽에 한 장 — 외관 첫
+ * 장만 오고, 없으면 비워 둔다.
+ */
+function ShopLine({ row: r }: { row: ShopRow }) {
   const spec = [r.year, r.mileage != null ? `${r.mileage.toLocaleString()}km` : null, r.fuel, r.transmission]
     .filter(Boolean)
     .join(' · ');
 
+  // 검차는 값보다 "언제 누가 가나"가 먼저다. 매물은 상사에서 적어 둔 메모가 먼저다.
+  const sub = r.kind === 'booking'
+    ? [r.visitAt ? `방문 ${String(r.visitAt).slice(0, 16).replace('T', ' ')}` : null, r.driver].filter(Boolean).join(' · ')
+    : r.memo ?? '';
+
+  const price = r.price == null
+    ? <span className="font-medium text-slate-300">미정</span>
+    : manWon(r.price);
+
   return (
-    <div className="flex flex-col overflow-hidden rounded-2xl bg-white ring-1 ring-slate-200">
-      <div className="relative aspect-[4/3] bg-slate-100">
+    <div className="flex items-center gap-3 border-b border-slate-100 px-3 py-2.5 last:border-b-0 hover:bg-slate-50/70">
+      <div className="h-[58px] w-[78px] shrink-0 overflow-hidden rounded-lg bg-slate-100 sm:h-[64px] sm:w-[92px]">
         {r.photo ? (
           <img src={r.photo} alt="" loading="lazy" className="h-full w-full object-cover" />
         ) : (
           <div className="flex h-full w-full items-center justify-center text-slate-300">
-            <Car size={36} />
+            <Car size={22} />
           </div>
         )}
-        <span
-          className={`absolute left-2 top-2 rounded-full px-2 py-0.5 text-[10px] font-bold ${
-            r.kind === 'item' ? 'bg-indigo-600 text-white' : 'bg-emerald-600 text-white'
-          }`}
-        >
-          {r.kind === 'item' ? '매물' : '검차'}
-        </span>
-        {/* 진단이 붙은 차는 한눈에 — 상사에서 값을 매길 때 가장 먼저 보는 것이다 */}
-        {r.hasReport && (
-          <span className="absolute right-2 top-2 flex items-center gap-0.5 rounded-full bg-white/95 px-2 py-0.5 text-[10px] font-bold text-emerald-600">
-            <ShieldCheck size={10} /> 진단
-          </span>
-        )}
       </div>
 
-      <div className="flex flex-1 flex-col gap-1 p-3">
-        <p className="truncate text-sm font-bold text-slate-900">{r.title ?? '차명 미정'}</p>
-        <p className="text-[11px] text-slate-400">
-          {r.carNumber ?? <span className="text-slate-300">번호 미정</span>}
+      <div className="min-w-0 flex-1">
+        <p className="flex items-center gap-1.5">
+          <span
+            className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${
+              r.kind === 'item' ? 'bg-indigo-50 text-indigo-600' : 'bg-emerald-50 text-emerald-600'
+            }`}
+          >
+            {r.kind === 'item' ? '매물' : '검차'}
+          </span>
+          <span className="truncate text-sm font-bold text-slate-900">{r.title ?? '차명 미정'}</span>
+          {/* 진단이 붙은 차는 한눈에 — 상사에서 값을 매길 때 가장 먼저 보는 것이다 */}
+          {r.hasReport && <ShieldCheck size={13} className="shrink-0 text-emerald-500" />}
+          {r.kind === 'item' && !r.accident && (
+            <span className="shrink-0 text-[10px] font-semibold text-slate-400">무사고</span>
+          )}
+        </p>
+        <p className="mt-0.5 truncate text-[11px] text-slate-400">
+          {r.carNumber ?? '번호 미정'}
           {spec && ` · ${spec}`}
         </p>
-
-        {/* 검차는 언제 누가 가는지가 값보다 중요하다 */}
-        {r.kind === 'booking' && (r.visitAt || r.driver) && (
-          <p className="text-[11px] text-slate-500">
-            {r.visitAt ? `방문 ${String(r.visitAt).slice(0, 16).replace('T', ' ')}` : ''}
-            {r.driver ? ` · ${r.driver}` : ''}
-          </p>
-        )}
-        {r.kind === 'item' && r.memo && (
-          <p className="line-clamp-1 text-[11px] text-slate-400">{r.memo}</p>
-        )}
-
-        <p className="mt-0.5 text-base font-black leading-none text-indigo-600">
-          {r.price == null ? <span className="text-sm text-slate-300">가격 미정</span> : manWon(r.price)}
+        {sub && <p className="truncate text-[11px] text-slate-400">{sub}</p>}
+        {/* 좁은 화면에는 칸이 안 들어간다 — 값만 제목 밑으로 내린다 */}
+        <p className="mt-0.5 text-[11px] text-slate-400 lg:hidden">
+          <span className="font-black text-indigo-600">{price}</span>
+          {r.ownerName ? ` · ${r.ownerName}` : ''} · {shortDate(r.at)}
         </p>
-
-        <div className="mt-auto flex items-center gap-1 pt-2 text-[11px] text-slate-400">
-          <Users size={11} className="shrink-0" />
-          <span className="truncate">{r.ownerName ?? '-'}</span>
-          {!r.accident && r.kind === 'item' && (
-            <span className="ml-auto shrink-0 font-semibold text-slate-500">무사고</span>
-          )}
-          <span className={r.kind === 'item' && !r.accident ? 'shrink-0' : 'ml-auto shrink-0'}>
-            {shortDate(r.at)}
-          </span>
-        </div>
       </div>
+
+      <span className="hidden w-24 shrink-0 text-right text-sm font-black text-indigo-600 lg:block">{price}</span>
+      <span className="hidden w-24 shrink-0 truncate text-right text-xs text-slate-500 lg:block">
+        {r.ownerName ?? '-'}
+      </span>
+      <span className="hidden w-16 shrink-0 text-right text-[11px] text-slate-400 lg:block">{shortDate(r.at)}</span>
     </div>
   );
 }

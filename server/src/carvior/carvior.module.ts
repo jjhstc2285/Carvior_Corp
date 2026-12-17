@@ -314,6 +314,8 @@ export type CarviorShopItems = {
   /** 왜 비었는지 — 화면이 안내 문구를 고르는 데 쓴다 */
   reason?: 'no-lookup-key' | 'no-tenant' | 'no-biz-number' | 'refused' | 'unreachable';
   bizNumber: string;
+  /** 이 날짜 뒤의 건만 담겨 있다 — 화면이 "언제부터"를 밝히는 데 쓴다 */
+  since?: string;
   members: { id: number; name: string }[];
   rows: CarviorShopRow[];
 };
@@ -740,7 +742,7 @@ export class CarviorService {
         return { ok: false, canEdit, reason: 'refused', bizNumber, members: [], rows: [] };
       }
       const body = (await res.json()) as Omit<CarviorShopItems, 'ok' | 'canEdit' | 'reason'>;
-      return { ok: true, canEdit, bizNumber, members: body.members ?? [], rows: body.rows ?? [] };
+      return { ok: true, canEdit, bizNumber, since: body.since, members: body.members ?? [], rows: body.rows ?? [] };
     } catch (e) {
       this.logger.warn(`carvior 에 상사매물을 묻지 못했습니다: ${(e as Error).message}`);
       return { ok: false, canEdit, reason: 'unreachable', bizNumber, members: [], rows: [] };
