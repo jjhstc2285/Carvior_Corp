@@ -309,6 +309,8 @@ export type CarviorShopRow = {
 
 export type CarviorShopItems = {
   ok: boolean;
+  /** 이 사람이 사업자등록번호를 적을 수 있는가 — 화면이 입력칸을 띄울지 가른다. */
+  canEdit: boolean;
   /** 왜 비었는지 — 화면이 안내 문구를 고르는 데 쓴다 */
   reason?: 'no-lookup-key' | 'no-tenant' | 'no-biz-number' | 'refused' | 'unreachable';
   bizNumber: string;
@@ -691,13 +693,17 @@ export class CarviorService {
    *   넘기면 아무 번호나 적어 넣고 남의 상사 매물을 통째로 볼 수 있다.
    */
   async shopItems(limit = 300): Promise<CarviorShopItems> {
+    // 번호를 적을 수 있는 사람인지는 결과와 상관없이 늘 내려 준다 — 안 그러면
+    // 번호가 없을 때(바로 그때 적어야 하는데) 입력칸이 안 뜬다.
+    const canEdit = isPlatformOperator();
+
     if (!this.lookupKey) {
-      return { ok: false, reason: 'no-lookup-key', bizNumber: '', members: [], rows: [] };
+      return { ok: false, canEdit, reason: 'no-lookup-key', bizNumber: '', members: [], rows: [] };
     }
 
     const tenantId = currentTenantId();
     if (tenantId == null) {
-      return { ok: false, reason: 'no-tenant', bizNumber: '', members: [], rows: [] };
+      return { ok: false, canEdit, reason: 'no-tenant', bizNumber: '', members: [], rows: [] };
     }
 
     const tenant = await this.control.tenant.findUnique({
@@ -709,7 +715,7 @@ export class CarviorService {
     // 번호를 아직 안 적은 상사다. 빈 값으로 물어보면 저쪽이 빈 결과를 주지만,
     // 화면에서 "왜 비었는지"를 말해 주려면 여기서 갈라야 한다.
     if (bizNumber.length < 10) {
-      return { ok: false, reason: 'no-biz-number', bizNumber: '', members: [], rows: [] };
+      return { ok: false, canEdit, reason: 'no-biz-number', bizNumber: '', members: [], rows: [] };
     }
 
     const params = new URLSearchParams({ bizNumber, limit: String(limit) });
@@ -720,14 +726,66 @@ export class CarviorService {
       });
       if (!res.ok) {
         this.logger.warn(`carvior 상사매물 조회가 거절됐습니다(${res.status}).`);
-        return { ok: false, reason: 'refused', bizNumber, members: [], rows: [] };
+        return { ok: false, canEdit, reason: 'refused', bizNumber, members: [], rows: [] };
       }
-      const body = (await res.json()) as Omit<CarviorShopItems, 'ok' | 'reason'>;
-      return { ok: true, bizNumber, members: body.members ?? [], rows: body.rows ?? [] };
+      const body = (await res.json()) as Omit<CarviorShopItems, 'ok' | 'canEdit' | 'reason'>;
+      return { ok: true, canEdit, bizNumber, members: body.members ?? [], rows: body.rows ?? [] };
     } catch (e) {
       this.logger.warn(`carvior 에 상사매물을 묻지 못했습니다: ${(e as Error).message}`);
-      return { ok: false, reason: 'unreachable', bizNumber, members: [], rows: [] };
+      return { ok: false, canEdit, reason: 'unreachable', bizNumber, members: [], rows: [] };
     }
+  }
+
+  /**
+   * 이 상사의 사업자등록번호를 적는다 — **카비어 운영자만.**
+   *
+   * ⚠ 대표님께 열어 주면 안 된다. 이 번호가 곧 "우리 상사 사람"을 가리는 열쇠라,
+   *   남의 상사 번호를 적어 넣으면 그 상사 직원들이 올린 차가 통째로 보인다.
+   *   상호(carviorCompany)를 운영자만 적게 해 둔 것과 같은 까닭이다.
+   *
+   * 지우는 것도 열어 둔다(빈 값). 잘못 적었을 때 되돌릴 길이 없으면, 틀린 번호로
+   * 남의 매물이 보이는 채로 고쳐 주기를 기다리게 된다.
+   */
+  async setShopBizNumber(raw: string): Promise<{ bizNumber: string }> {
+    if (!isPlatformOperator()) {
+      throw new ForbiddenException('카비어 운영자만 사업자등록번호를 등록할 수 있습니다.');
+    }
+    const tenantId = currentTenantId();
+    if (tenantId == null) {
+      throw new ForbiddenException('상사를 확인하지 못했습니다. 다시 로그인해 주세요.');
+    }
+
+    const digits = (raw ?? '').replace(/[^0-9]/g, '');
+    // 덜 친 번호를 받아 두면 그 번호로 또 다른 덜 친 번호와 맞아 버린다.
+    if (digits && digits.length !== 10) {
+      throw new BadRequestException('사업자등록번호는 숫자 10자리입니다. (예: 123-45-67890)');
+    }
+
+    /*
+      같은 번호를 쓰는 다른 상사가 있으면 막는다.
+
+      한 사업자등록번호에 상사가 둘이면 양쪽이 서로의 매물을 보게 된다. 지점을 따로
+      연 경우가 실제로 있을 수 있지만, 그때는 자료를 섞어도 되는지 사람이 판단할 일이지
+      번호가 같다는 이유로 조용히 터지는 자리가 아니다.
+    */
+    if (digits) {
+      const clash = await this.control.tenant.findFirst({
+        where: { carviorBizNumber: digits, id: { not: tenantId } },
+        select: { name: true },
+      });
+      if (clash) {
+        throw new BadRequestException(
+          `같은 사업자등록번호가 이미 "${clash.name}" 에 등록돼 있습니다. 카비어 담당자와 확인해 주세요.`,
+        );
+      }
+    }
+
+    await this.control.tenant.update({
+      where: { id: tenantId },
+      data: { carviorBizNumber: digits || null },
+    });
+    this.logger.log(`상사 ${tenantId} 사업자등록번호를 ${digits ? '등록' : '지움'}했습니다.`);
+    return { bizNumber: digits };
   }
 
   async findInspections(limit = 100): Promise<CarviorInspection[]> {
@@ -1157,6 +1215,19 @@ export class CarviorController {
   @Get('shop-items')
   shopItems(@Query('limit') limit?: string) {
     return this.carvior.shopItems(Math.min(Math.max(Number(limit) || 300, 1), 1000));
+  }
+
+  /**
+   * 사업자등록번호 등록 — 카비어 운영자만. 서비스가 다시 본다.
+   *
+   * 화면에서 바로 적게 둔 까닭: 이 값이 없으면 상사매물이 통째로 안 뜨는데, 전에는
+   * 컨트롤 DB 에 UPDATE 를 치는 것이 유일한 길이었다. 상사를 열 때마다 사람이
+   * SQL 을 쳐야 하는 자리는 언젠가 반드시 빠뜨린다.
+   */
+  @Roles(Role.ADMIN)
+  @Patch('shop-biz-number')
+  setShopBizNumber(@Body() body: { bizNumber?: string }) {
+    return this.carvior.setShopBizNumber(body?.bizNumber ?? '');
   }
 
   /** 그 주소·날짜에 갈 수 있는 평가사가 있는 시간대 */

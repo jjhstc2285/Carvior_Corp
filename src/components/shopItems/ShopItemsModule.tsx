@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle, Car, FileText, RefreshCw, Search, ShieldCheck, Users,
+  AlertTriangle, Car, Check, FileText, Pencil, RefreshCw, Search, ShieldCheck, Users,
 } from 'lucide-react';
 import { api } from '../../lib/api';
 
@@ -47,6 +47,8 @@ interface ShopRow {
 
 interface ShopItems {
   ok: boolean;
+  /** 카비어 운영자인가 — 사업자등록번호를 적을 수 있는 사람 */
+  canEdit: boolean;
   reason?: string;
   bizNumber: string;
   members: { id: number; name: string }[];
@@ -61,6 +63,10 @@ const REASONS: Record<string, { title: string; detail: string }> = {
     title: '아직 사업자등록번호가 등록돼 있지 않습니다.',
     detail:
       '상사매물은 사업자등록번호로 우리 상사 사람을 가립니다. 카비어 담당자에게 상사 사업자등록번호 등록을 요청해 주세요.',
+  },
+  'no-biz-number-operator': {
+    title: '이 상사에 사업자등록번호가 아직 없습니다.',
+    detail: '아래에 적으면 바로 켜집니다 — 이 번호로 "우리 상사 사람"을 가립니다.',
   },
   'no-lookup-key': {
     title: '카비어 연동이 열려 있지 않습니다.',
@@ -146,7 +152,13 @@ export default function ShopItemsModule() {
     return [...names].sort((a, b) => a.localeCompare(b, 'ko'));
   }, [data]);
 
-  const notice = !loading && data && !data.ok ? REASONS[data.reason ?? ''] : undefined;
+  /*
+    왜 비었는지 — 번호가 없을 때는 운영자용 문구로 갈아 끼운다. 운영자에게
+    "담당자에게 요청하세요"는 자기한테 요청하라는 말이 된다.
+  */
+  const reasonKey =
+    data?.reason === 'no-biz-number' && data.canEdit ? 'no-biz-number-operator' : (data?.reason ?? '');
+  const notice = !loading && data && !data.ok ? REASONS[reasonKey] : undefined;
 
   return (
     <div className="space-y-4">
@@ -160,6 +172,11 @@ export default function ShopItemsModule() {
             소속이 승인된 우리 상사 분들이 카비어에 올린 차와 신청한 검차입니다.
             {data?.members.length ? ` · 직원 ${data.members.length}명` : ''}
           </p>
+          {data?.canEdit && data.ok && data.bizNumber && (
+            <div className="mt-1.5">
+              <BizNumberEditor current={data.bizNumber} onSaved={() => void load()} />
+            </div>
+          )}
         </div>
         <button
           onClick={() => void load()}
@@ -181,9 +198,14 @@ export default function ShopItemsModule() {
       {notice && (
         <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-800">
           <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-          <div>
+          <div className="min-w-0 flex-1">
             <p className="font-semibold">{notice.title}</p>
             <p className="mt-0.5 text-amber-700">{notice.detail}</p>
+            {data?.canEdit && data.reason === 'no-biz-number' && (
+              <div className="mt-2">
+                <BizNumberEditor current="" onSaved={() => void load()} />
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -325,6 +347,89 @@ export default function ShopItemsModule() {
       {!loading && rows.length > 0 && (
         <p className="text-right text-[11px] text-slate-400">{rows.length}건</p>
       )}
+    </div>
+  );
+}
+
+/**
+ * 사업자등록번호 적는 칸 — 카비어 운영자에게만 보인다.
+ *
+ * 전에는 컨트롤 DB 에 UPDATE 를 치는 것이 유일한 길이었다. 상사를 열 때마다 사람이
+ * SQL 을 쳐야 하는 자리는 언젠가 반드시 빠뜨리고, 빠뜨리면 화면이 통째로 비어서
+ * "고장났다"로 돌아온다.
+ */
+function BizNumberEditor({ current, onSaved }: { current: string; onSaved: () => void }) {
+  const [open, setOpen] = useState(!current);
+  const [value, setValue] = useState(current);
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const digits = value.replace(/[^0-9]/g, '');
+
+  const save = async () => {
+    setSaving(true);
+    setErr(null);
+    try {
+      await api('/carvior/shop-biz-number', { method: 'PATCH', body: { bizNumber: digits } });
+      setOpen(false);
+      onSaved();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '저장하지 못했습니다.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (!open) {
+    return (
+      <div className="flex items-center gap-2 text-[11px] text-slate-500">
+        <span>
+          사업자등록번호 <strong className="font-semibold text-slate-700">{current}</strong>
+        </span>
+        <button
+          onClick={() => { setValue(current); setOpen(true); }}
+          className="flex items-center gap-1 rounded border border-slate-200 px-1.5 py-0.5 font-semibold text-slate-500 hover:bg-slate-50"
+        >
+          <Pencil size={10} />
+          바꾸기
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          value={value}
+          onChange={e => setValue(e.target.value)}
+          onKeyDown={e => { if (e.key === 'Enter' && digits.length === 10) void save(); }}
+          placeholder="123-45-67890"
+          inputMode="numeric"
+          className="w-40 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-700 placeholder:text-slate-400"
+        />
+        <button
+          onClick={() => void save()}
+          disabled={saving || (digits.length !== 10 && digits.length !== 0)}
+          className="flex items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-700 disabled:opacity-40"
+        >
+          <Check size={12} />
+          {digits.length === 0 && current ? '지우기' : '등록'}
+        </button>
+        {current && (
+          <button
+            onClick={() => { setOpen(false); setErr(null); }}
+            className="rounded-lg px-2 py-1.5 text-xs text-slate-500 hover:bg-slate-100"
+          >
+            취소
+          </button>
+        )}
+        {/* 10자리를 안 채웠을 때 버튼이 왜 안 눌리는지 적어 준다 */}
+        {digits.length > 0 && digits.length !== 10 && (
+          <span className="text-[11px] text-slate-400">숫자 10자리 ({digits.length}/10)</span>
+        )}
+      </div>
+      {err && <p className="text-[11px] font-semibold text-rose-600">{err}</p>}
     </div>
   );
 }

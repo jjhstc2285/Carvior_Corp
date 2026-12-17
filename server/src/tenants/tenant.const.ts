@@ -66,11 +66,32 @@ export const V1_MODULES = [
 
 export const V1_MODULES_CSV = V1_MODULES.join(',');
 
+/**
+ * 따라 켜지는 모듈 — 켠 모듈이 있으면 같이 켠다.
+ *
+ * 왜 이게 필요한가. modules 는 상사마다 DB 에 쉼표 글자로 박혀 있어서, 모듈을 새로
+ * 만들 때마다 상사 수만큼 UPDATE 를 쳐야 메뉴가 뜬다. 한 번 잊으면 "만들었는데 안
+ * 보인다"가 되고, 그 상사만 조용히 빠진 채로 몇 주가 간다.
+ *
+ * 따로 끌 이유가 없는 짝만 여기 넣는다. 상사매물은 검차와 한 몸이다 — 검차를 쓰는
+ * 상사가 "직원이 올린 차는 보기 싫다"고 할 일이 없다.
+ */
+const DERIVED: Record<string, readonly string[]> = {
+  inspection: ['shopItems'],
+};
+
 /** DB에 쉼표로 저장된 값을 배열로. 모르는 키는 버린다(프론트에 없는 메뉴를 켜봐야 빈 화면이다) */
 export function parseModules(csv: string | null | undefined): string[] {
   const known = new Set<string>(ALL_MODULES);
-  return (csv ?? '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter((s) => known.has(s));
+  const on = new Set(
+    (csv ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => known.has(s)),
+  );
+  for (const [key, extras] of Object.entries(DERIVED)) {
+    if (!on.has(key)) continue;
+    for (const extra of extras) if (known.has(extra)) on.add(extra);
+  }
+  return [...on];
 }
