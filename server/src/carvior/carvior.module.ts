@@ -32,6 +32,9 @@ import { currentTenantId, isPlatformOperator, runForTenant } from '../tenants/te
 import { decryptSecret } from '../common/secret.util';
 import { RealtimeModule } from '../realtime/realtime.module';
 import { InternalIntakeController } from './intake.controller';
+// 단계 이름·목표 날수는 상품화 일정이 쥐고 있는 것을 그대로 쓴다. 여기 베껴 적으면
+// 저쪽에서 단계를 하나 늘렸을 때 두 화면이 다른 말을 하게 된다.
+import { PREP_STEPS, PREP_TARGET_DAYS } from '../prep-schedule/prep-schedule.module';
 
 /**
  * 카비어(carvior.store) 파트너 API 연동.
@@ -287,6 +290,61 @@ const PARKING_STATUS_KO: Record<string, string> = {
   REPAIR: '수정중',
 };
 
+/** 지금 어디 가 있나 — 화면에 적을 말. 서버는 코드로 들고 있다. */
+const WORK_PLACE_KO: Record<string, string> = {
+  SHOP: '우리 마당',
+  DENT: '판금집',
+  GARAGE: '공업사',
+  POLISH: '광택집',
+  PERFORMANCE: '성능점검',
+  OTHER: '그 밖',
+};
+
+/** 상품화 일정에서 읽어 오는 칸만. */
+type PrepRow = {
+  vehicleNumber: string;
+  intakeDate: Date;
+  inspectedOn: Date | null;
+  outsourcedOn: Date | null;
+  photographedOn: Date | null;
+  listedOn: Date | null;
+};
+
+/** 차량 작업 기록에서 읽어 오는 칸만. */
+type WorkRow = {
+  vehicleNumber: string;
+  place: string;
+  vendorName: string;
+  sentOn: Date | null;
+  memo: string;
+};
+
+/** 상품화가 어디까지 왔나 — 줄에 얹어 보낸다. */
+export type CarviorShopPrep = {
+  /** 끝낸 단계 수 */
+  done: number;
+  /** 단계가 모두 몇인가 — 화면이 점을 그 수만큼 찍는다 */
+  total: number;
+  /** 다음에 할 일. 다 끝났으면 없다 */
+  next: string | null;
+  /** 들어온 날부터 며칠 걸렸나(끝난 차는 매물 등록까지) */
+  days: number;
+  late: boolean;
+};
+
+/** 지금 어디 가 있나 — 줄에 얹어 보낸다. */
+export type CarviorShopWork = {
+  place: string;
+  placeLabel: string;
+  /** 나가 있는가 — 우리 마당이면 false */
+  away: boolean;
+  vendorName: string;
+  sentOn: string | null;
+  /** 며칠째 나가 있나 — 오래된 차가 눈에 띄어야 한다 */
+  awayDays: number | null;
+  memo: string;
+};
+
 /** 차량 관리(우리 DB)에서 읽어 오는 칸만. */
 type OurVehicle = {
   id: string;
@@ -351,6 +409,10 @@ export type CarviorShopRow = {
   saleStatus?: string | null;
   /** 우리 주차장 어디에 서 있나 — 못 찾으면 없다 */
   parking?: CarviorShopParking;
+  /** 상품화가 어디까지 왔나 — 상품화 일정에 줄이 있을 때만 */
+  prep?: CarviorShopPrep;
+  /** 지금 어디 가 있나 — 누가 찍어 둔 차만 */
+  work?: CarviorShopWork;
 };
 
 export type CarviorShopItems = {
@@ -362,6 +424,8 @@ export type CarviorShopItems = {
   bizNumber: string;
   /** 이 날짜 뒤의 건만 담겨 있다 — 화면이 "언제부터"를 밝히는 데 쓴다 */
   since?: string;
+  /** 한 달치를 볼 때의 끝 날짜. 없으면 "그 뒤로 전부" 다 */
+  until?: string | null;
   members: { id: number; name: string }[];
   rows: CarviorShopRow[];
 };
@@ -751,7 +815,7 @@ export class CarviorService {
    * ⚠ 사업자등록번호는 반드시 우리 테넌트 칸에서 읽는다. 브라우저가 보낸 값을 그대로
    *   넘기면 아무 번호나 적어 넣고 남의 상사 매물을 통째로 볼 수 있다.
    */
-  async shopItems(limit = 300, since?: string): Promise<CarviorShopItems> {
+  async shopItems(limit = 300, since?: string, until?: string): Promise<CarviorShopItems> {
     // 번호를 적을 수 있는 사람인지는 결과와 상관없이 늘 내려 준다 — 안 그러면
     // 번호가 없을 때(바로 그때 적어야 하는데) 입력칸이 안 뜬다.
     const canEdit = isPlatformOperator();
@@ -780,6 +844,7 @@ export class CarviorService {
     const params = new URLSearchParams({ bizNumber, limit: String(limit) });
     // 날짜 모양일 때만 넘긴다 — 아무 글자나 실어 보내면 저쪽이 기본값으로 되돌린다
     if (since && /^\d{4}-\d{2}-\d{2}$/.test(since)) params.set('since', since);
+    if (until && /^\d{4}-\d{2}-\d{2}$/.test(until)) params.set('until', until);
     try {
       const res = await fetch(`${this.baseUrl}/api/v1/internal/biz/shop-items?${params}`, {
         headers: { 'x-internal-key': this.lookupKey },
@@ -790,8 +855,10 @@ export class CarviorService {
         return { ok: false, canEdit, reason: 'refused', bizNumber, members: [], rows: [] };
       }
       const body = (await res.json()) as Omit<CarviorShopItems, 'ok' | 'canEdit' | 'reason'>;
-      const rows = await this.withParking(await this.withOurVehicles(body.rows ?? [], body.since));
-      return { ok: true, canEdit, bizNumber, since: body.since, members: body.members ?? [], rows };
+      const rows = await this.withStages(
+        await this.withParking(await this.withOurVehicles(body.rows ?? [], body.since, body.until)),
+      );
+      return { ok: true, canEdit, bizNumber, since: body.since, until: body.until, members: body.members ?? [], rows };
     } catch (e) {
       this.logger.warn(`carvior 에 상사매물을 묻지 못했습니다: ${(e as Error).message}`);
       return { ok: false, canEdit, reason: 'unreachable', bizNumber, members: [], rows: [] };
@@ -926,7 +993,7 @@ export class CarviorService {
    * ⚠ 카비어 값을 덮어쓰지 않는다. 저쪽 값은 진단한 사람이 차를 보고 적은 것이고
    *   우리 값은 매입 서류에서 옮겨 적은 것이라, 둘이 다르면 저쪽이 맞다.
    */
-  private async withOurVehicles(rows: CarviorShopRow[], since?: string): Promise<CarviorShopRow[]> {
+  private async withOurVehicles(rows: CarviorShopRow[], since?: string, until?: string | null): Promise<CarviorShopRow[]> {
     let cars: OurVehicle[];
     try {
       cars = await this.prisma.managedVehicle.findMany({
@@ -968,7 +1035,9 @@ export class CarviorService {
       const k = CarviorService.plateKey(c.vehicleNumber);
       if (!k || facts.has(k)) continue;
       facts.set(k, c);
-      if (!fromCarvior.has(k) && !CarviorService.soldBefore(c, since)) ours.push(c);
+      if (fromCarvior.has(k)) continue;
+      if (until ? !CarviorService.cameInWindow(c, since, until) : CarviorService.soldBefore(c, since)) continue;
+      ours.push(c);
     }
 
     const photos = ours.length ? await this.ourPhotos() : new Map<string, string>();
@@ -1002,6 +1071,19 @@ export class CarviorService {
    * 그래서 자르는 것은 **판 차뿐이고**, 자르는 기준은 넘긴 날이다(줄을 적은 날이
    * 아니다 — 묶음으로 옮겨 적은 상사는 그 날짜가 다 같아서 기준이 못 된다).
    */
+  /**
+   * 그 달에 들어온 차인가 — 한 달치를 볼 때만 쓴다.
+   *
+   * 달을 고르신 순간 뜻이 바뀐다. 평소에는 "지금 서 있는 차" 를 보는 자리라 들어온
+   * 날을 안 따지지만, 12월을 고르셨으면 12월에 들어온 차를 보시려는 것이다 —
+   * 11월에 들어와 아직 서 있는 차까지 끼면 그건 12월치가 아니다.
+   */
+  private static cameInWindow(c: OurVehicle, since: string | undefined, until: string): boolean {
+    const day = c.createdAt.toISOString().slice(0, 10);
+    if (since && /^\d{4}-\d{2}-\d{2}$/.test(since) && day < since) return false;
+    return !(/^\d{4}-\d{2}-\d{2}$/.test(until) && day > until);
+  }
+
   private static soldBefore(c: OurVehicle, since?: string): boolean {
     if (!c.soldDate) return false;
     if (!since || !/^\d{4}-\d{2}-\d{2}$/.test(since)) return false;
@@ -1079,6 +1161,117 @@ export class CarviorService {
       if (pick) found.set(k, pick);
     }
     return found;
+  }
+
+  /**
+   * 줄마다 "어디까지 왔나" 와 "지금 어디 가 있나" 를 붙인다.
+   *
+   * 둘은 다른 것이다.
+   * - **상품화 단계**(PrepSchedule): 검차·성능 → 판금·광택 외주 → 사진 → 매물 등록.
+   *   언제 무엇을 끝냈나. 나흘이 목표다.
+   * - **지금 자리**(VehicleWorkStage): 오늘 그 차가 판금집에 가 있는지, 공업사에
+   *   들어갔는지, 우리 마당으로 돌아왔는지.
+   *
+   * 한 칸에 담지 않는 까닭: 외주를 "잡은" 차와 실제로 "나가 있는" 차는 다르다.
+   * 잡아 놓고 아직 안 보낸 차를 나가 있는 것으로 세면, 찾으러 간 사람이 헛걸음한다.
+   *
+   * 둘 다 번호로 맞춘다. 못 찾으면 없는 채로 둔다 — 상품화 일정은 10월 이후 차만
+   * 들고 있고(PREP_FROM), 작업 기록은 누가 찍은 차에만 있다.
+   */
+  private async withStages(rows: CarviorShopRow[]): Promise<CarviorShopRow[]> {
+    if (!rows.length) return rows;
+
+    const [preps, works] = await Promise.all([
+      this.prisma.prepSchedule
+        .findMany({
+          select: {
+            vehicleNumber: true, intakeDate: true,
+            inspectedOn: true, outsourcedOn: true, photographedOn: true, listedOn: true,
+          },
+          orderBy: { intakeDate: 'desc' },
+          take: 3000,
+        })
+        // 상품화 일정을 안 쓰는 상사 — 단계 칸만 비우고 간다
+        .catch((e: Error) => {
+          this.logger.warn(`상품화 일정을 못 읽었습니다: ${e.message}`);
+          return [] as PrepRow[];
+        }),
+      this.prisma.vehicleWorkStage
+        .findMany({
+          select: { vehicleNumber: true, place: true, vendorName: true, sentOn: true, memo: true },
+          take: 3000,
+        })
+        .catch((e: Error) => {
+          this.logger.warn(`차량 작업 기록을 못 읽었습니다: ${e.message}`);
+          return [] as WorkRow[];
+        }),
+    ]);
+
+    const prepBy = new Map<string, PrepRow>();
+    for (const p of preps) {
+      const k = CarviorService.plateKey(p.vehicleNumber);
+      // 되사온 차는 줄이 둘일 수 있다 — 최근에 들어온 것으로 본다(orderBy 가 그 차례다)
+      if (k && !prepBy.has(k)) prepBy.set(k, p);
+    }
+    const workBy = new Map<string, WorkRow>();
+    for (const w of works) {
+      const k = CarviorService.plateKey(w.vehicleNumber);
+      if (k && !workBy.has(k)) workBy.set(k, w);
+    }
+    if (!prepBy.size && !workBy.size) return rows;
+
+    return rows.map((r) => {
+      const k = CarviorService.plateKey(r.carNumber);
+      if (!k) return r;
+      const p = prepBy.get(k);
+      const w = workBy.get(k);
+      if (!p && !w) return r;
+      return {
+        ...r,
+        ...(p ? { prep: CarviorService.prepOf(p) } : {}),
+        ...(w ? { work: CarviorService.workOf(w) } : {}),
+      };
+    });
+  }
+
+  /** 상품화가 어디까지 왔나 — 끝낸 단계 수와 다음 할 일. */
+  private static prepOf(p: PrepRow): CarviorShopPrep {
+    const done = PREP_STEPS.filter((s) => p[s.key] != null).length;
+    const next = PREP_STEPS.find((s) => p[s.key] == null);
+    /*
+      들어온 날부터 며칠.
+
+      다 끝난 차는 **매물 등록까지 걸린 날수**로 센다. 끝난 차를 오늘까지 세면
+      날수가 매일 늘어서, 지난달에 제때 끝낸 차도 한참 늦은 것처럼 보인다.
+    */
+    const end = p.listedOn ?? new Date();
+    const days = Math.max(0, Math.round((+end - +p.intakeDate) / 86_400_000));
+    return {
+      done,
+      total: PREP_STEPS.length,
+      next: next?.label ?? null,
+      days,
+      // 다 끝난 차도 나흘을 넘겼으면 넘긴 것이다 — 기록으로 남는다
+      late: days > PREP_TARGET_DAYS,
+    };
+  }
+
+  /** 지금 어디 가 있나. */
+  private static workOf(w: WorkRow): CarviorShopWork {
+    const sentOn = w.sentOn ? w.sentOn.toISOString().slice(0, 10) : null;
+    return {
+      place: w.place,
+      placeLabel: WORK_PLACE_KO[w.place] ?? w.place,
+      // 우리 마당에 있는 차는 "나가 있는 날수" 가 없다
+      away: w.place !== 'SHOP',
+      vendorName: w.vendorName,
+      sentOn,
+      awayDays:
+        w.place !== 'SHOP' && w.sentOn
+          ? Math.max(0, Math.round((Date.now() - +w.sentOn) / 86_400_000))
+          : null,
+      memo: w.memo,
+    };
   }
 
   /** 차량번호에서 공백·하이픈을 털어 낸 맞춤 열쇠. 짧으면 안 쓴다(빈 값끼리 묶이는 것을 막는다). */
@@ -1634,8 +1827,12 @@ export class CarviorController {
    * 전 직원이 본다. 상사 번호는 서버가 테넌트에서 읽으므로 받을 것이 없다.
    */
   @Get('shop-items')
-  shopItems(@Query('limit') limit?: string, @Query('since') since?: string) {
-    return this.carvior.shopItems(Math.min(Math.max(Number(limit) || 300, 1), 1000), since);
+  shopItems(
+    @Query('limit') limit?: string,
+    @Query('since') since?: string,
+    @Query('until') until?: string,
+  ) {
+    return this.carvior.shopItems(Math.min(Math.max(Number(limit) || 300, 1), 1000), since, until);
   }
 
   /**

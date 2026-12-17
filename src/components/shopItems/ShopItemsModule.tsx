@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle, Check, MapPin, Pencil, RefreshCw, Search, ShieldCheck, UserPlus, X,
+  AlertTriangle, Check, ChevronLeft, ChevronRight, MapPin, Pencil, RefreshCw, Search,
+  ShieldCheck, Truck, UserPlus, X,
 } from 'lucide-react';
 import { api } from '../../lib/api';
-import type { Role } from '../../types';
+import type { Role, Vendor } from '../../types';
 import { useStore } from '../../store';
 import { useParkingLayout } from '../parking/useParkingLayout';
 import InspectionOrderModal, { type InspectionOrderSeed } from '../inspection/InspectionOrderModal';
@@ -66,6 +67,13 @@ interface ShopRow {
   parking?: { id: string; lot: string; zone: string; slot: string; where: string; status: string };
   /** 'LISTED' 면 스마트옥션에 이미 올라가 있다 */
   saleStatus?: string | null;
+  /** 상품화가 어디까지 왔나 — 상품화 일정에 줄이 있는 차만 */
+  prep?: { done: number; total: number; next: string | null; days: number; late: boolean };
+  /** 지금 어디 가 있나 — 누가 찍어 둔 차만 */
+  work?: {
+    place: string; placeLabel: string; away: boolean;
+    vendorName: string; sentOn: string | null; awayDays: number | null; memo: string;
+  };
 }
 
 interface ShopItems {
@@ -88,6 +96,52 @@ interface Applicant {
 }
 
 type KindFilter = 'all' | 'item' | 'booking' | 'ours';
+
+/*
+  언제 것을 볼 것인가.
+
+  'recent' 는 11월 이후 전부(기본). 그 앞은 테스트 접수라 진짜 차가 묻힌다.
+  'all' 은 전체 기간. 그 밖에는 'YYYY-MM' — 그 달에 들어온 것만 본다.
+
+  달을 고르는 순간 뜻이 하나 바뀐다: 평소에는 아직 서 있는 차를 날짜로 안 자르는데
+  (전체매물은 "지금 마당에 뭐가 있나"를 보는 자리다), 12월을 고르셨으면 12월에
+  들어온 차를 보시려는 것이라 서 있는 차도 그 달 것만 남는다. 서버가 그렇게 센다.
+*/
+type Period = 'recent' | 'all' | string;
+
+/** 고를 수 있는 달 — 오늘부터 열여덟 달. 더 옛날은 '전체 기간'으로 본다. */
+function monthChoices(): string[] {
+  const out: string[] = [];
+  const d = new Date();
+  for (let i = 0; i < 18; i++) {
+    out.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+    d.setMonth(d.getMonth() - 1);
+  }
+  return out;
+}
+
+/** 'YYYY-MM' → 그 달 말일. 윤년·30일 달을 직접 세지 않는다. */
+function lastDayOf(ym: string): string {
+  const [y, m] = ym.split('-').map(Number);
+  return `${ym}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`;
+}
+
+/** 달을 앞뒤로 옮긴다. 'recent'·'all' 에서 누르면 이번 달부터 센다. */
+function shiftMonth(period: Period, by: number): string {
+  const base = /^\d{4}-\d{2}$/.test(period) ? period : monthChoices()[0];
+  const [y, m] = base.split('-').map(Number);
+  const d = new Date(y, m - 1 + by, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function periodLabel(period: Period): string {
+  if (period === 'recent') return '11월 이후';
+  if (period === 'all') return '전체 기간';
+  return period.replace('-', '.');
+}
+
+/** '어디 가 있나' 로 거르기 — 'away' 는 나가 있는 차 전부 */
+type PlaceFilter = 'all' | 'away' | string;
 
 /** 왜 비었는지 — 빈 표만 띄우면 고장인지 자료가 없는 건지 알 수가 없다. */
 const REASONS: Record<string, { title: string; detail: string }> = {
@@ -125,6 +179,12 @@ function manWon(v: number | null): string {
   return `${man.toLocaleString()}만`;
 }
 
+/** 오늘 — 찍을 때 기본값. 어제 일을 적는 경우가 있어 고칠 수 있게 둔다. */
+function todayStr(): string {
+  const d = new Date(Date.now() + 9 * 60 * 60 * 1000);
+  return d.toISOString().slice(0, 10);
+}
+
 function shortDate(v: string | null | undefined): string {
   if (!v) return '-';
   const d = new Date(v);
@@ -150,6 +210,31 @@ const PARKING_STATUS_LABEL: Record<string, string> = {
 const PARKING_STATUS_KEY: Record<string, string> = Object.fromEntries(
   Object.entries(PARKING_STATUS_LABEL).map(([k, v]) => [v, k]),
 );
+
+/*
+  차가 지금 어디 가 있나.
+
+  주차위치와 다른 것이다 — 주차위치는 "우리 주차장 몇 번 칸"이고 여기는 "우리 마당에
+  있기는 한가"다. 판금집에 가 있는 차는 주차 칸이 비어 있지만 없어진 차가 아니다.
+*/
+const WORK_PLACE_LABEL: Record<string, string> = {
+  SHOP: '우리 마당',
+  DENT: '판금집',
+  GARAGE: '공업사',
+  POLISH: '광택집',
+  PERFORMANCE: '성능점검',
+  OTHER: '그 밖',
+};
+
+/** 나가 있는 차의 뱃지 색 — 우리 마당만 연하게 둔다 */
+const WORK_PLACE_TONE: Record<string, string> = {
+  SHOP: 'bg-slate-50 text-slate-400',
+  DENT: 'bg-orange-50 text-orange-600',
+  GARAGE: 'bg-rose-50 text-rose-600',
+  POLISH: 'bg-sky-50 text-sky-600',
+  PERFORMANCE: 'bg-violet-50 text-violet-600',
+  OTHER: 'bg-slate-100 text-slate-500',
+};
 
 const ITEM_STATUS: Record<string, { label: string; tone: string; past?: true }> = {
   active: { label: '판매중', tone: 'bg-emerald-50 text-emerald-600' },
@@ -232,7 +317,9 @@ export default function ShopItemsModule({ role }: { role: Role }) {
     때문에 진단이 끝난 예전 검차가 통째로 안 보였고, "매물 올리기 단추가 어디
     있냐"는 물음이 거기서 나왔다 — 단추가 붙을 줄 자체가 안 깔려 있었던 것이다.
   */
-  const [since, setSince] = useState<'recent' | 'all'>('recent');
+  const [period, setPeriod] = useState<Period>('recent');
+  /** 지금 어디 가 있나로 거르기 — "나가 있는 차만" 을 한 번에 보려고 둔다 */
+  const [place, setPlace] = useState<PlaceFilter>('all');
   const [applicants, setApplicants] = useState<Applicant[]>([]);
   const [reviewing, setReviewing] = useState<number | null>(null);
   /** 지금 손대고 있는 줄 — "kind-id" */
@@ -241,6 +328,12 @@ export default function ShopItemsModule({ role }: { role: Role }) {
   const [listing, setListing] = useState<{ row: ShopRow; price: string; contact: string; year: string } | null>(null);
   /** 평가사를 부르는 중인 차 — 창에 미리 채워 넣을 값 */
   const [inspecting, setInspecting] = useState<InspectionOrderSeed | null>(null);
+  /** 어디 보냈는지 찍는 중인 차와 적고 있는 값 */
+  const [stamping, setStamping] = useState<{
+    row: ShopRow; place: string; vendorName: string; on: string; memo: string;
+  } | null>(null);
+  /** 거래처 대장 — 보낸 집을 고르는 데 쓴다. 못 받아와도 직접 칠 수 있다. */
+  const [vendors, setVendors] = useState<Vendor[]>([]);
   /** 주차장에 세우는 중인 차와 고른 자리 */
   const [parkingFor, setParkingFor] = useState<{ row: ShopRow; lot: string; zone: string; slot: string } | null>(null);
 
@@ -248,20 +341,36 @@ export default function ShopItemsModule({ role }: { role: Role }) {
     setLoading(true);
     setError(null);
     try {
-      const q = since === 'all' ? '&since=2015-01-01' : '';
-      setData(await api<ShopItems>(`/carvior/shop-items?limit=500${q}`));
+      /*
+        기간을 주소에 싣는다.
+
+        달을 고르면 since·until 을 둘 다 보낸다 — until 이 없으면 저쪽은 "그 뒤로
+        전부"로 읽어서, 12월을 골라도 1월 차가 같이 올라온다.
+      */
+      const range =
+        period === 'all' ? '&since=2015-01-01'
+        : period === 'recent' ? ''
+        : `&since=${period}-01&until=${lastDayOf(period)}`;
+      setData(await api<ShopItems>(`/carvior/shop-items?limit=500${range}`));
     } catch (e) {
       setError(e instanceof Error ? e.message : '불러오지 못했습니다.');
     } finally {
       setLoading(false);
     }
-  }, [since]);
+  }, [period]);
 
   /*
     소속 신청은 따로 읽는다 — 매물이 못 떠도(번호 미등록 등) 신청은 보여야 한다.
     여기서 승인하면 바로 아래 표에 그분 차가 늘어난다. 한 화면에서 원인과 결과가
     보여야 "승인했는데 왜 안 뜨지"가 안 생긴다.
   */
+  // 거래처 대장은 자주 안 바뀐다 — 화면 열 때 한 번만 받는다
+  useEffect(() => {
+    void api<Vendor[]>('/vendors').then(setVendors).catch(() => {
+      // 못 받아와도 보낸 집은 직접 칠 수 있다. 추천만 안 뜬다.
+    });
+  }, []);
+
   const loadApplicants = useCallback(async () => {
     try {
       setApplicants(await api<Applicant[]>('/carvior/shop-applicants'));
@@ -313,6 +422,39 @@ export default function ShopItemsModule({ role }: { role: Role }) {
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : '올리지 못했습니다.');
+    } finally {
+      setActing(null);
+    }
+  };
+
+  /**
+   * 지금 어디 있는지 찍는다.
+   *
+   * 우리 마당으로 되돌리면 날짜는 '돌아온 날'로 간다 — 서버가 업체 이름과 내보낸
+   * 날을 비운다. 안 비우면 "우리 마당에 있는데 대산에 보냄" 같은 줄이 남는다.
+   */
+  const stamp = async () => {
+    if (!stamping) return;
+    const { row, place: to, vendorName, on, memo } = stamping;
+    if (!row.carNumber) return;
+    const home = to === 'SHOP';
+    setActing(`${row.kind}-${row.id}`);
+    try {
+      await api('/vehicles/work-stage', {
+        method: 'POST',
+        body: {
+          vehicleNumber: row.carNumber,
+          place: to,
+          vendorName: home ? '' : vendorName.trim(),
+          sentOn: home ? undefined : (on || undefined),
+          backOn: home ? (on || undefined) : undefined,
+          memo: memo.trim(),
+        },
+      });
+      setStamping(null);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '자리를 적지 못했습니다.');
     } finally {
       setActing(null);
     }
@@ -377,12 +519,16 @@ export default function ShopItemsModule({ role }: { role: Role }) {
       if (!showPast && isPast(r)) return false;
       if (kind !== 'all' && r.kind !== kind) return false;
       if (owner !== 'all' && (r.ownerName ?? '') !== owner) return false;
+      // 'away' 는 자리를 가리지 않고 "나가 있기만 하면" — 판금집이든 공업사든
+      if (place === 'away' && !r.work?.away) return false;
+      if (place !== 'all' && place !== 'away' && r.work?.place !== place) return false;
       if (!key) return true;
       // 차량번호·차명·담당자·메모 — 상사에서 찾을 때 쓰는 네 가지
-      return [r.carNumber, r.title, r.ownerName, r.memo, r.parking?.where]
+      // 차량번호·차명·담당자·메모·주차자리·보낸 집 — 상사에서 찾을 때 쓰는 것들
+      return [r.carNumber, r.title, r.ownerName, r.memo, r.parking?.where, r.work?.vendorName]
         .some(v => (v ?? '').toLowerCase().includes(key));
     });
-  }, [data, kind, owner, q, showPast]);
+  }, [data, kind, owner, place, q, showPast]);
 
   const counts = useMemo(() => {
     const all = (data?.rows ?? []).filter(r => showPast || !isPast(r));
@@ -391,6 +537,7 @@ export default function ShopItemsModule({ role }: { role: Role }) {
       item: all.filter(r => r.kind === 'item').length,
       booking: all.filter(r => r.kind === 'booking').length,
       ours: all.filter(r => r.kind === 'ours').length,
+      away: all.filter(r => r.work?.away).length,
       past: (data?.rows ?? []).filter(isPast).length,
     };
   }, [data, showPast]);
@@ -507,69 +654,127 @@ export default function ShopItemsModule({ role }: { role: Role }) {
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-2">
-        {([
-          ['all', '전체', counts.all],
-          ['item', '매물', counts.item],
-          ['booking', '검차 신청', counts.booking],
-          ['ours', '우리 차고', counts.ours],
-        ] as [KindFilter, string, number][]).map(([k, label, n]) => (
-          <button
-            key={k}
-            onClick={() => setKind(k)}
-            className={`rounded-xl px-3 py-2 text-xs font-semibold transition-colors ${
-              kind === k
-                ? 'bg-indigo-600 text-white'
-                : 'bg-white text-slate-600 ring-1 ring-slate-200 hover:ring-indigo-300'
-            }`}
-          >
-            {label} {n}
-          </button>
-        ))}
+      {/*
+        필터 — 한 자리에 모아 둔다.
 
-        <button
-          onClick={() => setSince(v => (v === 'recent' ? 'all' : 'recent'))}
-          className={`rounded-xl px-3 py-2 text-xs font-semibold transition-colors ${
-            since === 'all'
-              ? 'bg-slate-700 text-white'
-              : 'bg-white text-slate-400 ring-1 ring-slate-200 hover:ring-slate-300'
-          }`}
-        >
-          {since === 'all' ? '전체 기간' : '11월 이후'}
-        </button>
+        전에는 칩·단추·고르는 칸이 한 줄에 뒤섞여 있어서, 갈래를 고르는 것과 기간을
+        고르는 것이 같은 생김새로 나란히 있었다. 둘은 하는 일이 다르다 — 위는 "무엇을
+        볼까", 아래는 "그중 어느 것만 볼까"다. 줄을 갈라 두면 눈이 한 번에 찾는다.
+      */}
+      <div className="rounded-2xl bg-white ring-1 ring-slate-200">
+        <div className="flex flex-wrap items-center gap-1.5 px-3 py-2.5">
+          {([
+            ['all', '전체', counts.all],
+            ['item', '매물', counts.item],
+            ['booking', '검차 신청', counts.booking],
+            ['ours', '우리 차고', counts.ours],
+          ] as [KindFilter, string, number][]).map(([k, label, n]) => (
+            <button
+              key={k}
+              onClick={() => setKind(k)}
+              className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                kind === k
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-slate-500 hover:bg-slate-100'
+              }`}
+            >
+              {label} <span className={kind === k ? 'text-indigo-200' : 'text-slate-400'}>{n}</span>
+            </button>
+          ))}
 
-        {counts.past > 0 && (
-          <button
-            onClick={() => setShowPast(v => !v)}
-            className={`rounded-xl px-3 py-2 text-xs font-semibold transition-colors ${
-              showPast
-                ? 'bg-slate-700 text-white'
-                : 'bg-white text-slate-400 ring-1 ring-slate-200 hover:ring-slate-300'
-            }`}
-          >
-            지난 건 {counts.past}
-          </button>
-        )}
+          <div className="relative ml-auto">
+            <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              value={q}
+              onChange={e => setQ(e.target.value)}
+              placeholder="차량번호 · 차명 · 담당자 · 보낸 집"
+              className="w-64 rounded-lg bg-slate-50 py-1.5 pl-8 pr-3 text-xs outline-none ring-1 ring-transparent focus:bg-white focus:ring-indigo-400 placeholder:text-slate-400"
+            />
+          </div>
+        </div>
 
-        {owners.length > 1 && (
+        <div className="h-px bg-slate-100" />
+
+        <div className="flex flex-wrap items-center gap-2 px-3 py-2.5">
+          {/*
+            기간 — 달을 고르거나 앞뒤로 넘긴다.
+
+            화살표를 둔 까닭: 월별로 보실 때 하는 일은 "지난달은 어땠나"라, 고르는 칸을
+            열었다 닫았다 하는 것보다 한 번 누르는 편이 빠르다. 다음 달로는 못 간다 —
+            아직 오지 않은 달이다.
+          */}
+          <div className="flex items-center gap-0.5 rounded-lg bg-slate-50 p-0.5">
+            <button
+              onClick={() => setPeriod(shiftMonth(period, -1))}
+              title="앞 달"
+              className="rounded-md px-1.5 py-1 text-slate-400 hover:bg-white hover:text-slate-700"
+            >
+              <ChevronLeft size={14} />
+            </button>
+            <select
+              value={period}
+              onChange={e => setPeriod(e.target.value)}
+              className="rounded-md bg-transparent px-1 py-1 text-xs font-semibold text-slate-700 outline-none"
+            >
+              <option value="recent">11월 이후</option>
+              <option value="all">전체 기간</option>
+              <optgroup label="달별">
+                {monthChoices().map(m => (
+                  <option key={m} value={m}>{m.replace('-', '.')}</option>
+                ))}
+              </optgroup>
+            </select>
+            <button
+              onClick={() => setPeriod(shiftMonth(period, 1))}
+              disabled={period === monthChoices()[0]}
+              title="다음 달"
+              className="rounded-md px-1.5 py-1 text-slate-400 hover:bg-white hover:text-slate-700 disabled:opacity-30 disabled:hover:bg-transparent"
+            >
+              <ChevronRight size={14} />
+            </button>
+          </div>
+
+          {/* 지금 어디 가 있나 — "나가 있는 차만" 이 제일 자주 찾는 것이다 */}
           <select
-            value={owner}
-            onChange={e => setOwner(e.target.value)}
-            className="rounded-xl bg-white px-3 py-2.5 text-xs text-slate-600 outline-none ring-1 ring-slate-200 focus:ring-indigo-400"
+            value={place}
+            onChange={e => setPlace(e.target.value)}
+            className="rounded-lg bg-slate-50 px-2.5 py-1.5 text-xs text-slate-600 outline-none ring-1 ring-transparent focus:bg-white focus:ring-indigo-400"
           >
-            <option value="all">담당자 전체</option>
-            {owners.map(n => <option key={n} value={n}>{n}</option>)}
+            <option value="all">자리 전체</option>
+            <option value="away">나가 있는 차{counts.away ? ` ${counts.away}` : ''}</option>
+            {Object.entries(WORK_PLACE_LABEL).map(([k, label]) => (
+              <option key={k} value={k}>{label}</option>
+            ))}
           </select>
-        )}
 
-        <div className="relative ml-auto">
-          <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input
-            value={q}
-            onChange={e => setQ(e.target.value)}
-            placeholder="차량번호 · 차명 · 담당자"
-            className="w-60 rounded-xl bg-white py-2 pl-8 pr-3 text-xs outline-none ring-1 ring-slate-200 focus:ring-indigo-400 placeholder:text-slate-400"
-          />
+          {owners.length > 1 && (
+            <select
+              value={owner}
+              onChange={e => setOwner(e.target.value)}
+              className="rounded-lg bg-slate-50 px-2.5 py-1.5 text-xs text-slate-600 outline-none ring-1 ring-transparent focus:bg-white focus:ring-indigo-400"
+            >
+              <option value="all">담당자 전체</option>
+              {owners.map(n => <option key={n} value={n}>{n}</option>)}
+            </select>
+          )}
+
+          {counts.past > 0 && (
+            <button
+              onClick={() => setShowPast(v => !v)}
+              className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                showPast ? 'bg-slate-700 text-white' : 'text-slate-400 hover:bg-slate-100'
+              }`}
+            >
+              지난 건 {counts.past}
+            </button>
+          )}
+
+          {/* 고른 것을 한 줄로 되읽어 준다 — 왜 적게 나왔는지가 여기서 보인다 */}
+          <span className="ml-auto text-[11px] text-slate-400">
+            {periodLabel(period)}
+            {place !== 'all' && ` · ${place === 'away' ? '나가 있는 차' : (WORK_PLACE_LABEL[place] ?? place)}`}
+            {' · '}{rows.length}건
+          </span>
         </div>
       </div>
 
@@ -591,7 +796,7 @@ export default function ShopItemsModule({ role }: { role: Role }) {
         </p>
       ) : (
         <div className="overflow-x-auto rounded-2xl bg-white ring-1 ring-slate-200">
-          <table className="w-full min-w-[1180px] border-collapse text-left">
+          <table className="w-full min-w-[1360px] border-collapse text-left">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/60 text-[11px] text-slate-400">
                   <th className="whitespace-nowrap px-2 py-2 font-semibold">차량번호</th>
@@ -602,6 +807,8 @@ export default function ShopItemsModule({ role }: { role: Role }) {
                   <th className="whitespace-nowrap px-2 py-2 font-semibold">사진</th>
                   <th className="whitespace-nowrap px-2 py-2 font-semibold">차량·판매자 메모</th>
                   <th className="whitespace-nowrap px-2 py-2 font-semibold">상태</th>
+                  <th className="whitespace-nowrap px-2 py-2 font-semibold">상품화</th>
+                  <th className="whitespace-nowrap px-2 py-2 font-semibold">지금 자리</th>
                   <th className="whitespace-nowrap px-2 py-2 font-semibold text-right">연식</th>
                   <th className="whitespace-nowrap px-2 py-2 font-semibold text-right">주행(km)</th>
                   <th className="whitespace-nowrap px-2 py-2 font-semibold">연료</th>
@@ -630,6 +837,13 @@ export default function ShopItemsModule({ role }: { role: Role }) {
                       slot: first ? (slotsOf(first)[0] ?? '') : '',
                     });
                   }}
+                  onStamp={() => setStamping({
+                    row: r,
+                    place: r.work?.place ?? 'DENT',
+                    vendorName: r.work?.vendorName ?? '',
+                    on: todayStr(),
+                    memo: r.work?.memo ?? '',
+                  })}
                   onInspect={() => setInspecting({
                     carNumber: r.carNumber,
                     carModel: r.title,
@@ -814,6 +1028,105 @@ export default function ShopItemsModule({ role }: { role: Role }) {
       )}
 
       {/*
+        어디 보냈는지 찍는다.
+
+        판금집에 차를 싣고 가는 사람과 그걸 적을 수 있는 사람이 다르면, 적는 일이
+        하루 미뤄지고 미뤄진 동안은 아무도 그 차를 못 찾는다. 그래서 바꾸는 단추 중
+        이것만 전 직원에게 연다(서버도 같은 기준이다).
+
+        업체 이름은 거래처 관리에서 고르게 한다. 손으로 치면 "대산"·"대산판금"·
+        "대산 판금집"이 섞여서, 나중에 "대산에 몇 대 갔나"를 셀 수가 없다.
+      */}
+      {stamping && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+          onClick={() => setStamping(null)}
+        >
+          <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl" onClick={e => e.stopPropagation()}>
+            <p className="text-sm font-bold text-slate-800">지금 어디 있나요?</p>
+            <p className="mt-0.5 text-[11px] text-slate-500">
+              {stamping.row.carNumber} · {stamping.row.title ?? '차명 미정'}
+            </p>
+
+            <div className="mt-3 grid grid-cols-3 gap-1.5">
+              {Object.entries(WORK_PLACE_LABEL).map(([k, label]) => (
+                <button
+                  key={k}
+                  onClick={() => setStamping(v => (v ? { ...v, place: k, vendorName: k === 'SHOP' ? '' : v.vendorName } : v))}
+                  className={`rounded-lg px-2 py-2 text-xs font-semibold transition-colors ${
+                    stamping.place === k
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-slate-50 text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {stamping.place !== 'SHOP' && (
+              <label className="mt-3 block">
+                <span className="text-[11px] font-semibold text-slate-500">어느 집</span>
+                <input
+                  value={stamping.vendorName}
+                  onChange={e => setStamping(v => (v ? { ...v, vendorName: e.target.value } : v))}
+                  list="work-vendors"
+                  placeholder="거래처 이름 — 예) 대산, KS"
+                  className="mt-1 w-full rounded-xl bg-slate-50 px-3 py-2 text-sm outline-none ring-1 ring-slate-200 focus:ring-indigo-400"
+                />
+                <datalist id="work-vendors">
+                  {vendors.map(v => <option key={v.id} value={v.name}>{v.category}</option>)}
+                </datalist>
+              </label>
+            )}
+
+            <label className="mt-3 block">
+              <span className="text-[11px] font-semibold text-slate-500">
+                {stamping.place === 'SHOP' ? '돌아온 날' : '내보낸 날'}
+              </span>
+              <input
+                type="date"
+                value={stamping.on}
+                onChange={e => setStamping(v => (v ? { ...v, on: e.target.value } : v))}
+                className="mt-1 w-full rounded-xl bg-slate-50 px-3 py-2 text-sm outline-none ring-1 ring-slate-200 focus:ring-indigo-400"
+              />
+            </label>
+
+            <label className="mt-3 block">
+              <span className="text-[11px] font-semibold text-slate-500">메모</span>
+              <input
+                value={stamping.memo}
+                onChange={e => setStamping(v => (v ? { ...v, memo: e.target.value } : v))}
+                placeholder="예) 뒷범퍼 판금, 금요일 찾기로"
+                className="mt-1 w-full rounded-xl bg-slate-50 px-3 py-2 text-sm outline-none ring-1 ring-slate-200 focus:ring-indigo-400"
+              />
+            </label>
+
+            <p className="mt-3 rounded-xl bg-slate-50 px-3 py-2 text-[11px] leading-relaxed text-slate-500">
+              지금 자리만 적습니다. 몇 번 갔다 왔는지는 세지 않습니다 — 그건 매입 정산의
+              상품화 비용이 이미 세고 있어서, 여기서 또 세면 두 숫자가 어긋납니다.
+            </p>
+
+            <div className="mt-3 flex gap-2">
+              <button
+                onClick={() => setStamping(null)}
+                className="flex-1 rounded-xl bg-slate-100 px-3 py-2 text-xs font-bold text-slate-500 hover:bg-slate-200"
+              >
+                그만두기
+              </button>
+              <button
+                onClick={() => void stamp()}
+                disabled={acting !== null || (stamping.place !== 'SHOP' && !stamping.vendorName.trim())}
+                className="flex-1 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-bold text-white hover:bg-indigo-500 disabled:opacity-40"
+              >
+                {acting ? '적는 중…' : '찍기'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/*
         평가사 부르기 — 검차 관리·매입 관리에서 쓰던 창을 그대로 연다.
 
         여기서 창을 새로 그리지 않는다. 저 창은 주소로 갈 수 있는 평가사를 찾고,
@@ -830,9 +1143,11 @@ export default function ShopItemsModule({ role }: { role: Role }) {
 
       {!loading && rows.length > 0 && (
         <p className="text-right text-[11px] text-slate-400">
-          검색결과 {rows.length}건
-          {since === 'all' ? ' · 전체 기간' : data?.since ? ` · 카비어 건은 ${data.since.replace(/-/g, '.')} 이후` : ''}
-          {counts.ours > 0 && since !== 'all' && ' · 차고는 서 있는 차 전부'}
+          {period === 'all'
+            ? '전체 기간'
+            : period === 'recent'
+              ? `카비어 건은 ${(data?.since ?? '').replace(/-/g, '.')} 이후${counts.ours > 0 ? ' · 차고는 서 있는 차 전부' : ''}`
+              : `${periodLabel(period)} 에 들어온 차`}
         </p>
       )}
     </div>
@@ -939,6 +1254,7 @@ function ShopLine({
   onList,
   onPark,
   onInspect,
+  onStamp,
   onParkingStatus,
 }: {
   row: ShopRow;
@@ -948,6 +1264,7 @@ function ShopLine({
   onList: () => void;
   onPark: () => void;
   onInspect: () => void;
+  onStamp: () => void;
   onParkingStatus: (status: string) => void;
 }) {
   const st = statusOf(r);
@@ -1057,6 +1374,77 @@ function ShopLine({
             <span className="rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-bold text-violet-600">출품</span>
           )}
         </span>
+      </td>
+
+      {/*
+        상품화 — 넷 중 몇을 끝냈나.
+
+        날짜를 네 칸 늘어놓지 않는다. 훑는 눈이 알고 싶은 것은 "끝났나 / 어디서
+        멈췄나" 둘뿐이고, 날짜는 상품화 일정 화면이 들고 있다. 나흘을 넘긴 차는
+        점을 붉게 — 늦은 차가 목록에서 저절로 튀어나와야 한다.
+      */}
+      <td className={`${td} whitespace-nowrap`}>
+        {r.prep ? (
+          <span
+            className="flex items-center gap-1"
+            title={`${r.prep.next ? `다음: ${r.prep.next}` : '끝'} · ${r.prep.days}일째`}
+          >
+            {Array.from({ length: r.prep.total }, (_, i) => (
+              <span
+                key={i}
+                className={`h-1.5 w-1.5 rounded-full ${
+                  i < r.prep!.done
+                    ? r.prep!.late ? 'bg-rose-500' : 'bg-indigo-500'
+                    : 'bg-slate-200'
+                }`}
+              />
+            ))}
+            <span className={`ml-0.5 text-[10px] font-semibold ${r.prep.late ? 'text-rose-500' : 'text-slate-400'}`}>
+              {r.prep.next ?? '끝'}
+            </span>
+          </span>
+        ) : (
+          <span className="text-[11px] text-slate-300">-</span>
+        )}
+      </td>
+
+      {/*
+        지금 자리 — 판금집에 가 있는지, 공업사인지, 돌아왔는지.
+
+        바꾸는 단추 중 이것만 전 직원에게 연다. 차를 싣고 가는 사람과 적는 사람이
+        다르면 적는 일이 하루 미뤄지고, 미뤄진 동안은 아무도 그 차를 못 찾는다.
+      */}
+      <td className={`${td} whitespace-nowrap`}>
+        {r.carNumber ? (
+          <button
+            onClick={onStamp}
+            title="지금 어디 있는지 찍기"
+            className="flex items-center gap-1 rounded-lg px-1 py-0.5 hover:bg-slate-100"
+          >
+            {r.work ? (
+              <>
+                <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                  WORK_PLACE_TONE[r.work.place] ?? 'bg-slate-100 text-slate-500'
+                }`}>
+                  {r.work.placeLabel}
+                </span>
+                {r.work.away && (
+                  <span className="text-[10px] text-slate-400">
+                    {[r.work.vendorName, r.work.awayDays != null ? `${r.work.awayDays}일째` : null]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                )}
+              </>
+            ) : (
+              <span className="flex items-center gap-0.5 text-[10px] font-semibold text-slate-300">
+                <Truck size={11} /> 찍기
+              </span>
+            )}
+          </button>
+        ) : (
+          <span className="text-[11px] text-slate-300">-</span>
+        )}
       </td>
 
       <td className={`${td} whitespace-nowrap text-right text-[11px] text-slate-500`}>{r.year ?? '-'}</td>

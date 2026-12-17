@@ -28,6 +28,7 @@ import {
   plateTailOf,
 } from "./vehicle.rules";
 import type {
+  SetWorkStageDto,
   CreateVehicleDto,
   CreateVehicleExpenseDto,
   RegisterSoldVehicleDto,
@@ -760,4 +761,47 @@ export class VehiclesService {
     });
     if (existing) throw new ConflictException(PLATE_DUPLICATE_MESSAGE);
   }
+  /**
+   * 차가 지금 어디 가 있나를 찍는다 — 차 한 대에 한 줄.
+   *
+   * 보낼 때 고치고 돌아오면 다시 고친다. 몇 번 갔다 왔는지는 세지 않는다(비용 명세가
+   * 이미 센다). 그래서 upsert 다 — 같은 차를 또 보내면 앞 기록을 덮는다.
+   *
+   * 우리 마당으로 되돌리면 업체 이름과 내보낸 날을 비운다. 안 비우면 "우리 마당에
+   * 있는데 대산에 12월 3일 보냄" 같은 줄이 남아서, 읽는 사람이 어느 쪽을 믿어야 할지 모른다.
+   */
+  async setWorkStage(employeeId: string, dto: SetWorkStageDto) {
+    const plate = normalizePlate(dto.vehicleNumber);
+    if (!plate) throw new BadRequestException('차량번호를 적어 주세요.');
+
+    const home = dto.place === 'SHOP';
+    const data = {
+      place: dto.place,
+      vendorName: home ? '' : (dto.vendorName ?? '').trim(),
+      sentOn: home ? null : (toDateOnlyOrNull(dto.sentOn) ?? toDateOnly(todayKst())),
+      backOn: home ? (toDateOnlyOrNull(dto.backOn) ?? toDateOnly(todayKst())) : null,
+      memo: (dto.memo ?? '').trim(),
+      updatedById: employeeId,
+    };
+
+    return this.prisma.vehicleWorkStage.upsert({
+      where: { vehicleNumber: plate },
+      create: { vehicleNumber: plate, ...data },
+      update: data,
+    });
+  }
+
+  /** 지금 나가 있는 차들 — 화면이 한 번에 받아 간다. */
+  findWorkStages() {
+    return this.prisma.vehicleWorkStage.findMany({
+      orderBy: { updatedAt: 'desc' },
+      take: 3000,
+      select: {
+        vehicleNumber: true, place: true, vendorName: true,
+        sentOn: true, backOn: true, memo: true, updatedAt: true,
+        updatedBy: { select: { name: true } },
+      },
+    });
+  }
+
 }

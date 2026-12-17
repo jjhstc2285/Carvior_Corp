@@ -1,4 +1,4 @@
-import { VehicleBodyType, VehicleExpenseKind, VehicleSaleType, VehicleUsageNote } from '@prisma/client';
+import { VehicleBodyType, VehicleExpenseKind, VehicleSaleType, VehicleUsageNote, WorkPlace } from '@prisma/client';
 import { Type } from 'class-transformer';
 import {
   IsArray,
@@ -117,6 +117,22 @@ export class UpdateVehicleExpenseDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(0) amount?: number;
   @IsOptional() @Matches(DATE_PATTERN, { message: '날짜는 YYYY-MM-DD 형식이어야 합니다.' }) date?: string;
   @IsOptional() @IsEnum(VehicleUsageNote) note?: VehicleUsageNote;
+  @IsOptional() @IsString() @MaxLength(191) memo?: string;
+}
+
+/**
+ * 차가 지금 어디 가 있나를 찍는다.
+ *
+ * 차량 관리에 없는 차도 찍을 수 있게 둔다 — 상사매물에는 carvior.store 에만 올라간
+ * 차도 섞여 있는데, 그 차도 판금집에는 간다. 번호만 맞으면 적는다.
+ */
+export class SetWorkStageDto {
+  @IsString() @Matches(PLATE_PATTERN, { message: PLATE_FORMAT_MESSAGE }) vehicleNumber!: string;
+  @IsEnum(WorkPlace) place!: WorkPlace;
+  /** 어느 집에 — 거래처 관리에서 고른 이름. 우리 마당이면 비운다. */
+  @IsOptional() @IsString() @MaxLength(60) vendorName?: string;
+  @IsOptional() @Matches(DATE_PATTERN, { message: '날짜는 2026-12-18 모양으로 적어 주세요.' }) sentOn?: string;
+  @IsOptional() @Matches(DATE_PATTERN, { message: '날짜는 2026-12-18 모양으로 적어 주세요.' }) backOn?: string;
   @IsOptional() @IsString() @MaxLength(191) memo?: string;
 }
 
