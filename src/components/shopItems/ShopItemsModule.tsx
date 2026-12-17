@@ -161,14 +161,12 @@ export default function ShopItemsModule() {
   const notice = !loading && data && !data.ok ? REASONS[reasonKey] : undefined;
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    // 여백은 화면마다 제각각이면 안 된다 — 검차 관리와 같은 값을 쓴다
+    <div className="mx-auto max-w-[1400px] space-y-4 px-4 py-6 sm:px-6 sm:py-8">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="flex items-center gap-2 text-lg font-bold text-slate-800">
-            <Car size={18} className="text-indigo-500" />
-            상사매물
-          </h2>
-          <p className="mt-0.5 text-xs text-slate-500">
+          <h2 className="text-lg font-bold tracking-tight text-slate-900">상사매물</h2>
+          <p className="text-xs text-slate-500">
             소속이 승인된 우리 상사 분들이 카비어에 올린 차와 신청한 검차입니다.
             {data?.members.length ? ` · 직원 ${data.members.length}명` : ''}
           </p>
@@ -181,23 +179,22 @@ export default function ShopItemsModule() {
         <button
           onClick={() => void load()}
           disabled={loading}
-          className="flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+          className="flex items-center gap-1 rounded-xl bg-white px-3 py-2 text-xs font-semibold text-slate-500 ring-1 ring-slate-200 hover:ring-indigo-300 disabled:opacity-50"
         >
-          <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
-          새로고침
+          <RefreshCw size={13} className={loading ? 'animate-spin' : ''} /> 새로고침
         </button>
       </div>
 
       {error && (
-        <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs text-rose-700">
-          <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-          <span>{error}</span>
-        </div>
+        <p className="flex items-start gap-1.5 rounded-xl bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700">
+          <AlertTriangle size={14} className="mt-px shrink-0" />
+          {error}
+        </p>
       )}
 
       {notice && (
-        <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-800">
-          <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+        <div className="flex items-start gap-1.5 rounded-xl bg-amber-50 px-4 py-3 text-xs font-medium text-amber-800">
+          <AlertTriangle size={14} className="mt-px shrink-0" />
           <div className="min-w-0 flex-1">
             <p className="font-semibold">{notice.title}</p>
             <p className="mt-0.5 text-amber-700">{notice.detail}</p>
@@ -219,10 +216,10 @@ export default function ShopItemsModule() {
           <button
             key={k}
             onClick={() => setKind(k)}
-            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+            className={`rounded-xl px-3 py-2 text-xs font-semibold transition-colors ${
               kind === k
                 ? 'bg-indigo-600 text-white'
-                : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                : 'bg-white text-slate-600 ring-1 ring-slate-200 hover:ring-indigo-300'
             }`}
           >
             {label} {n}
@@ -233,7 +230,7 @@ export default function ShopItemsModule() {
           <select
             value={owner}
             onChange={e => setOwner(e.target.value)}
-            className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-600"
+            className="rounded-xl bg-white px-3 py-2.5 text-xs text-slate-600 outline-none ring-1 ring-slate-200 focus:ring-indigo-400"
           >
             <option value="all">담당자 전체</option>
             {owners.map(n => <option key={n} value={n}>{n}</option>)}
@@ -241,34 +238,34 @@ export default function ShopItemsModule() {
         )}
 
         <div className="relative ml-auto">
-          <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+          <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
           <input
             value={q}
             onChange={e => setQ(e.target.value)}
             placeholder="차량번호 · 차명 · 담당자"
-            className="w-56 rounded-lg border border-slate-200 py-1.5 pl-7 pr-2.5 text-xs text-slate-700 placeholder:text-slate-400"
+            className="w-60 rounded-xl bg-white py-2 pl-8 pr-3 text-xs outline-none ring-1 ring-slate-200 focus:ring-indigo-400 placeholder:text-slate-400"
           />
         </div>
       </div>
 
-      <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-        <table className="w-full min-w-[1100px] text-xs">
-          <thead>
-            <tr className="border-b border-slate-200 bg-slate-50 text-[11px] text-slate-500">
-              <th className="px-2.5 py-2 text-left font-semibold">구분</th>
-              <th className="px-2.5 py-2 text-left font-semibold">차량번호</th>
-              <th className="px-2.5 py-2 text-left font-semibold">사진</th>
-              <th className="px-2.5 py-2 text-left font-semibold">차명 · 메모</th>
-              <th className="px-2.5 py-2 text-center font-semibold">무사고</th>
-              <th className="px-2.5 py-2 text-center font-semibold">성능</th>
-              <th className="px-2.5 py-2 text-center font-semibold">년식</th>
-              <th className="px-2.5 py-2 text-right font-semibold">주행</th>
-              <th className="px-2.5 py-2 text-center font-semibold">연료</th>
-              <th className="px-2.5 py-2 text-center font-semibold">미션</th>
-              <th className="px-2.5 py-2 text-center font-semibold">색상</th>
-              <th className="px-2.5 py-2 text-right font-semibold">가격</th>
-              <th className="px-2.5 py-2 text-left font-semibold">담당자</th>
-              <th className="px-2.5 py-2 text-center font-semibold">등록</th>
+      <div className="overflow-x-auto rounded-2xl bg-white ring-1 ring-slate-200">
+        <table className="w-full min-w-[1100px] text-left text-xs">
+          <thead className="bg-slate-50/80 text-[11px] font-semibold text-slate-500">
+            <tr>
+              <th className="px-3 py-2.5">구분</th>
+              <th className="px-3 py-2.5">차량번호</th>
+              <th className="px-3 py-2.5">사진</th>
+              <th className="px-3 py-2.5">차명 · 메모</th>
+              <th className="px-3 py-2.5 text-center">무사고</th>
+              <th className="px-3 py-2.5 text-center">성능</th>
+              <th className="px-3 py-2.5 text-center">년식</th>
+              <th className="px-3 py-2.5 text-right">주행</th>
+              <th className="px-3 py-2.5 text-center">연료</th>
+              <th className="px-3 py-2.5 text-center">미션</th>
+              <th className="px-3 py-2.5 text-center">색상</th>
+              <th className="px-3 py-2.5 text-right">가격</th>
+              <th className="px-3 py-2.5">담당자</th>
+              <th className="px-3 py-2.5 text-center">등록</th>
             </tr>
           </thead>
           <tbody>
@@ -284,24 +281,24 @@ export default function ShopItemsModule() {
             )}
             {!loading && rows.map(r => (
               <tr key={`${r.kind}-${r.id}`} className="border-b border-slate-100 last:border-0 hover:bg-slate-50/60">
-                <td className="whitespace-nowrap px-2.5 py-2">
+                <td className="whitespace-nowrap px-3 py-2.5">
                   <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
                     r.kind === 'item' ? 'bg-indigo-50 text-indigo-600' : 'bg-emerald-50 text-emerald-600'
                   }`}>
                     {r.kind === 'item' ? '매물' : '검차'}
                   </span>
                 </td>
-                <td className="whitespace-nowrap px-2.5 py-2 font-semibold text-slate-700">
+                <td className="whitespace-nowrap px-3 py-2.5 font-semibold text-slate-700">
                   {r.carNumber ?? <span className="text-slate-300">미정</span>}
                 </td>
-                <td className="px-2.5 py-2">
+                <td className="px-3 py-2.5">
                   {r.photo
                     ? <img src={r.photo} alt="" loading="lazy" className="h-10 w-14 rounded object-cover" />
                     : <div className="flex h-10 w-14 items-center justify-center rounded bg-slate-100 text-slate-300">
                         <Car size={14} />
                       </div>}
                 </td>
-                <td className="px-2.5 py-2">
+                <td className="px-3 py-2.5">
                   <p className="font-medium text-slate-800">{r.title ?? '-'}</p>
                   {r.kind === 'booking'
                     ? <p className="mt-0.5 text-[11px] text-slate-400">
@@ -309,35 +306,35 @@ export default function ShopItemsModule() {
                       </p>
                     : r.memo && <p className="mt-0.5 line-clamp-1 text-[11px] text-slate-400">{r.memo}</p>}
                 </td>
-                <td className="px-2.5 py-2 text-center">
+                <td className="px-3 py-2.5 text-center">
                   {r.kind === 'booking'
                     ? <span className="text-slate-300">-</span>
                     : r.accident
                       ? <span className="text-[11px] font-semibold text-rose-500">사고</span>
                       : <span className="text-[11px] font-semibold text-slate-500">무사고</span>}
                 </td>
-                <td className="px-2.5 py-2 text-center">
+                <td className="px-3 py-2.5 text-center">
                   {r.hasReport
                     ? <ShieldCheck size={14} className="mx-auto text-emerald-500" />
                     : <FileText size={14} className="mx-auto text-slate-200" />}
                 </td>
-                <td className="whitespace-nowrap px-2.5 py-2 text-center text-slate-600">{r.year ?? '-'}</td>
-                <td className="whitespace-nowrap px-2.5 py-2 text-right text-slate-600">
+                <td className="whitespace-nowrap px-3 py-2.5 text-center text-slate-600">{r.year ?? '-'}</td>
+                <td className="whitespace-nowrap px-3 py-2.5 text-right text-slate-600">
                   {r.mileage == null ? '-' : `${r.mileage.toLocaleString()}km`}
                 </td>
-                <td className="whitespace-nowrap px-2.5 py-2 text-center text-slate-600">{r.fuel ?? '-'}</td>
-                <td className="whitespace-nowrap px-2.5 py-2 text-center text-slate-600">{r.transmission ?? '-'}</td>
-                <td className="whitespace-nowrap px-2.5 py-2 text-center text-slate-600">{r.color ?? '-'}</td>
-                <td className="whitespace-nowrap px-2.5 py-2 text-right font-semibold text-slate-800">
+                <td className="whitespace-nowrap px-3 py-2.5 text-center text-slate-600">{r.fuel ?? '-'}</td>
+                <td className="whitespace-nowrap px-3 py-2.5 text-center text-slate-600">{r.transmission ?? '-'}</td>
+                <td className="whitespace-nowrap px-3 py-2.5 text-center text-slate-600">{r.color ?? '-'}</td>
+                <td className="whitespace-nowrap px-3 py-2.5 text-right font-semibold text-slate-800">
                   {manWon(r.price)}
                 </td>
-                <td className="whitespace-nowrap px-2.5 py-2">
+                <td className="whitespace-nowrap px-3 py-2.5">
                   <span className="flex items-center gap-1 text-slate-600">
                     <Users size={11} className="text-slate-300" />
                     {r.ownerName ?? '-'}
                   </span>
                 </td>
-                <td className="whitespace-nowrap px-2.5 py-2 text-center text-slate-400">{shortDate(r.at)}</td>
+                <td className="whitespace-nowrap px-3 py-2.5 text-center text-slate-400">{shortDate(r.at)}</td>
               </tr>
             ))}
           </tbody>
