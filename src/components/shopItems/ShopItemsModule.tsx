@@ -6,6 +6,7 @@ import { api } from '../../lib/api';
 import type { Role } from '../../types';
 import { useStore } from '../../store';
 import { useParkingLayout } from '../parking/useParkingLayout';
+import InspectionOrderModal, { type InspectionOrderSeed } from '../inspection/InspectionOrderModal';
 import { slotsOf } from '../../lib/parkingLayout';
 
 /**
@@ -19,11 +20,25 @@ import { slotsOf } from '../../lib/parkingLayout';
  *
  * 한 줄 표인 까닭은 상사에서 쓰던 표가 그 모양이기 때문이다. 차량번호로 찾고
  * 눈으로 훑는 것이 이 일의 전부라, 카드로 깔면 한 화면에 열 대도 못 본다.
+ *
+ * 한 표에 세 갈래가 섞여 있다.
+ * - 매물: carvior.store 에 올라간 차
+ * - 검차 신청: 거기서 맡긴 진단
+ * - 우리 차고: 차량 관리에만 있는 차 — **카비어는 모르는 차다**
+ *
+ * 셋을 가른 채로 두지 않는 까닭은, 대표님이 보시려는 것이 "우리 차 전부"이기
+ * 때문이다. 갈래별로 화면이 나뉘면 같은 차를 세 군데서 찾아야 하고, 어느 화면에도
+ * 없는 차(= 들여놓고 아무것도 안 한 차)는 영영 안 보인다. 바로 그 차가 평가사를
+ * 불러야 할 차다.
+ *
+ * 번호가 겹치면 줄을 하나로 합친다 — 차고 값으로 카비어 줄의 빈 칸을 채운다(서버).
  */
 
 interface ShopRow {
-  kind: 'item' | 'booking';
-  id: number;
+  /** 'ours' 는 카비어가 모르는 차 — 우리 차고(차량 관리)에만 있는 줄 */
+  kind: 'item' | 'booking' | 'ours';
+  /** 카비어 건은 숫자, 우리 차고 차는 cuid */
+  id: number | string;
   carNumber: string | null;
   title: string | null;
   memo: string | null;
@@ -72,7 +87,7 @@ interface Applicant {
   companyName: string | null;
 }
 
-type KindFilter = 'all' | 'item' | 'booking';
+type KindFilter = 'all' | 'item' | 'booking' | 'ours';
 
 /** 왜 비었는지 — 빈 표만 띄우면 고장인지 자료가 없는 건지 알 수가 없다. */
 const REASONS: Record<string, { title: string; detail: string }> = {
@@ -152,9 +167,39 @@ const BOOKING_STATUS: Record<string, { label: string; tone: string; past?: true 
   CANCELLED: { label: '취소', tone: 'bg-rose-50 text-rose-500', past: true },
 };
 
+/*
+  우리 차고 차의 상태 — 차량 관리에서 쓰던 말 그대로.
+
+  매물·검차와 섞어 쓰지 않는다. 같은 '판매완료'라도 매물은 carvior.store 에서
+  내려간 것이고 여기는 차가 상사 마당을 떠난 것이라, 한 말로 적으면 어느 쪽인지
+  알 수가 없다.
+*/
+const OURS_STATUS: Record<string, { label: string; tone: string; past?: true }> = {
+  stock: { label: '입고', tone: 'bg-slate-100 text-slate-600' },
+  prepared: { label: '상품화', tone: 'bg-sky-50 text-sky-600' },
+  advertised: { label: '광고중', tone: 'bg-emerald-50 text-emerald-600' },
+  sold: { label: '매도완료', tone: 'bg-slate-100 text-slate-500', past: true },
+};
+
 function statusOf(r: ShopRow) {
-  const map = r.kind === 'item' ? ITEM_STATUS : BOOKING_STATUS;
+  const map = r.kind === 'ours' ? OURS_STATUS : r.kind === 'item' ? ITEM_STATUS : BOOKING_STATUS;
   return map[r.status ?? ''] ?? null;
+}
+
+/*
+  평가사를 부를 수 있는 차인가.
+
+  진단 리포트가 이미 있으면 부를 일이 없고, 검차 줄은 그 자체가 이미 맡긴 건이다
+  (취소된 건은 서버가 아예 안 보낸다). 번호가 없는 차도 못 부른다 — 평가사가
+  찾아갈 차를 번호로 가리기 때문이다.
+
+  그래서 남는 것은 두 가지다: 우리 차고에만 있는 차, 그리고 carvior.store 에 올렸지만
+  진단은 안 받은 매물. 바로 그 차들이 "평가사 한번 불러 봐" 하는 차다.
+*/
+function canInspect(r: ShopRow): boolean {
+  if (!r.carNumber || r.carNumber.replace(/[^0-9가-힣]/g, '').length < 5) return false;
+  if (r.hasReport) return false;
+  return r.kind === 'ours' || r.kind === 'item';
 }
 
 /** 끝난 건인가 — 판매완료·종료·숨김·취소. 기본으로는 접어 둔다. */
@@ -194,6 +239,8 @@ export default function ShopItemsModule({ role }: { role: Role }) {
   const [acting, setActing] = useState<string | null>(null);
   /** 매물로 올리는 중인 검차 건과 적고 있는 값 */
   const [listing, setListing] = useState<{ row: ShopRow; price: string; contact: string; year: string } | null>(null);
+  /** 평가사를 부르는 중인 차 — 창에 미리 채워 넣을 값 */
+  const [inspecting, setInspecting] = useState<InspectionOrderSeed | null>(null);
   /** 주차장에 세우는 중인 차와 고른 자리 */
   const [parkingFor, setParkingFor] = useState<{ row: ShopRow; lot: string; zone: string; slot: string } | null>(null);
 
@@ -343,6 +390,7 @@ export default function ShopItemsModule({ role }: { role: Role }) {
       all: all.length,
       item: all.filter(r => r.kind === 'item').length,
       booking: all.filter(r => r.kind === 'booking').length,
+      ours: all.filter(r => r.kind === 'ours').length,
       past: (data?.rows ?? []).filter(isPast).length,
     };
   }, [data, showPast]);
@@ -368,7 +416,7 @@ export default function ShopItemsModule({ role }: { role: Role }) {
         <div>
           <h2 className="text-lg font-bold tracking-tight text-slate-900">상사매물</h2>
           <p className="text-xs text-slate-500">
-            소속이 승인된 우리 상사 분들이 카비어에 올린 차와 신청한 검차입니다.
+            카비어에 올린 차·신청한 검차에 우리 차고(차량 관리) 차를 더해 한 표로 봅니다.
             {data?.members.length ? ` · 직원 ${data.members.length}명` : ''}
           </p>
           {data?.canEdit && data.ok && data.bizNumber && (
@@ -464,6 +512,7 @@ export default function ShopItemsModule({ role }: { role: Role }) {
           ['all', '전체', counts.all],
           ['item', '매물', counts.item],
           ['booking', '검차 신청', counts.booking],
+          ['ours', '우리 차고', counts.ours],
         ] as [KindFilter, string, number][]).map(([k, label, n]) => (
           <button
             key={k}
@@ -581,6 +630,12 @@ export default function ShopItemsModule({ role }: { role: Role }) {
                       slot: first ? (slotsOf(first)[0] ?? '') : '',
                     });
                   }}
+                  onInspect={() => setInspecting({
+                    carNumber: r.carNumber,
+                    carModel: r.title,
+                    carOwner: r.ownerName,
+                    customerContact: r.ownerPhone,
+                  })}
                   onParkingStatus={st => void setParkingStatus(r, st)}
                 />
               ))}
@@ -758,10 +813,26 @@ export default function ShopItemsModule({ role }: { role: Role }) {
         </div>
       )}
 
+      {/*
+        평가사 부르기 — 검차 관리·매입 관리에서 쓰던 창을 그대로 연다.
+
+        여기서 창을 새로 그리지 않는다. 저 창은 주소로 갈 수 있는 평가사를 찾고,
+        이미 맡긴 차인지 보고, 발주사 계정이 없으면 그 말을 해 준다. 베껴 쓰면
+        그 셋 중 하나는 반드시 빠지고, 빠진 채로 접수만 된다.
+      */}
+      {inspecting && (
+        <InspectionOrderModal
+          seed={inspecting}
+          onClose={() => setInspecting(null)}
+          onOrdered={() => void load()}
+        />
+      )}
+
       {!loading && rows.length > 0 && (
         <p className="text-right text-[11px] text-slate-400">
           검색결과 {rows.length}건
-          {since === 'all' ? ' · 전체 기간' : data?.since ? ` · ${data.since.replace(/-/g, '.')} 이후` : ''}
+          {since === 'all' ? ' · 전체 기간' : data?.since ? ` · 카비어 건은 ${data.since.replace(/-/g, '.')} 이후` : ''}
+          {counts.ours > 0 && since !== 'all' && ' · 차고는 서 있는 차 전부'}
         </p>
       )}
     </div>
@@ -867,6 +938,7 @@ function ShopLine({
   onSold,
   onList,
   onPark,
+  onInspect,
   onParkingStatus,
 }: {
   row: ShopRow;
@@ -875,6 +947,7 @@ function ShopLine({
   onSold: () => void;
   onList: () => void;
   onPark: () => void;
+  onInspect: () => void;
   onParkingStatus: (status: string) => void;
 }) {
   const st = statusOf(r);
@@ -885,14 +958,17 @@ function ShopLine({
     진단을 가야 사진이 생기는데, 취소된 건은 아무도 안 갔으니 사진이 있을 수가
     없다. 빈 네모만 두면 사진이 빠진 것처럼 보이고, 없는 사진을 찾으러 사람이 움직인다.
   */
-  const noPhotoWhy = r.kind === 'booking' ? (r.hasReport ? '사진없음' : '진단전') : '사진없음';
+  const noPhotoWhy =
+    r.kind === 'booking' ? (r.hasReport ? '사진없음' : '진단전')
+    : r.kind === 'ours' ? '사진첩 없음'
+    : '사진없음';
 
   const td = 'px-2 py-1.5 align-middle';
 
   return (
     <tr className="border-b border-slate-100 last:border-b-0 hover:bg-slate-50/70">
       {/* 매물인지 검차인지는 왼쪽 색 띠로 — 칸을 하나 더 쓰지 않는다 */}
-      <td className={`${td} border-l-[3px] ${r.kind === 'item' ? 'border-l-indigo-500' : 'border-l-emerald-500'}`}>
+      <td className={`${td} border-l-[3px] ${r.kind === 'item' ? 'border-l-indigo-500' : r.kind === 'booking' ? 'border-l-emerald-500' : 'border-l-amber-400'}`}>
         <span className="whitespace-nowrap text-xs font-bold text-slate-900">
           {r.carNumber ?? <span className="font-medium text-slate-300">번호 미정</span>}
         </span>
@@ -1019,6 +1095,14 @@ function ShopLine({
               }`}
             >
               {busy ? '…' : r.status === 'sold' ? '되돌리기' : '판매완료'}
+            </button>
+          )}
+          {canInspect(r) && (
+            <button
+              onClick={onInspect}
+              className="rounded bg-indigo-600 px-2 py-1 text-[11px] font-bold text-white transition-colors hover:bg-indigo-500"
+            >
+              평가사 부르기
             </button>
           )}
           {r.kind === 'booking' && r.status === 'COMPLETED' && (

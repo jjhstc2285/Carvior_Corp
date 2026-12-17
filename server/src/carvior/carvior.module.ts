@@ -287,6 +287,25 @@ const PARKING_STATUS_KO: Record<string, string> = {
   REPAIR: '수정중',
 };
 
+/** 차량 관리(우리 DB)에서 읽어 오는 칸만. */
+type OurVehicle = {
+  id: string;
+  vehicleNumber: string;
+  vehicleModel: string;
+  modelYear: string;
+  mileage: number;
+  fuel: string;
+  priceManwon: number;
+  soldDate: Date | null;
+  prepared: boolean;
+  advertised: boolean;
+  brokered: boolean;
+  createdAt: Date;
+};
+
+/** 한 장만 보일 때 어느 쪽을 보여줄까 — 앞모습이 차를 가장 잘 알아보게 한다. */
+const OUR_PHOTO_ORDER = ['FRONT', 'LEFT', 'RIGHT', 'REAR', 'INTERIOR', 'DASH'] as const;
+
 /** 주차장에 서 있는 자리 — 상사 DB 에서 붙인다(카비어는 이 값을 모른다) */
 export type CarviorShopParking = {
   /** 주차 칸 id — 화면이 상태를 바꿀 때 쓴다 */
@@ -301,8 +320,10 @@ export type CarviorShopParking = {
 };
 
 export type CarviorShopRow = {
-  kind: 'item' | 'booking';
-  id: number;
+  /** 'ours' 는 카비어가 모르는 차 — 우리 차고(차량 관리)에만 있는 줄이다 */
+  kind: 'item' | 'booking' | 'ours';
+  /** 카비어 건은 숫자, 우리 차고 차는 cuid */
+  id: number | string;
   carNumber: string | null;
   title: string | null;
   memo: string | null;
@@ -769,7 +790,7 @@ export class CarviorService {
         return { ok: false, canEdit, reason: 'refused', bizNumber, members: [], rows: [] };
       }
       const body = (await res.json()) as Omit<CarviorShopItems, 'ok' | 'canEdit' | 'reason'>;
-      const rows = await this.withParking(body.rows ?? []);
+      const rows = await this.withParking(await this.withOurVehicles(body.rows ?? [], body.since));
       return { ok: true, canEdit, bizNumber, since: body.since, members: body.members ?? [], rows };
     } catch (e) {
       this.logger.warn(`carvior 에 상사매물을 묻지 못했습니다: ${(e as Error).message}`);
@@ -888,6 +909,176 @@ export class CarviorService {
       const hit = k ? byPlate.get(k) : undefined;
       return hit ? { ...r, parking: hit } : r;
     });
+  }
+
+  /**
+   * 우리 차고에 있는 차를 줄로 세운다 — 전체매물.
+   *
+   * 상사매물은 **카비어가 아는 차**만 담긴다(매물로 올렸거나 검차를 맡긴 차). 그런데
+   * 상사에 서 있는 차는 그보다 많다. 매입해서 들여놓고 아직 아무것도 안 한 차가 제일
+   * 많고, 바로 그 차들이 평가사를 불러야 할 차다. 차량 관리(우리 DB)에서 긁어
+   * 카비어에 없는 번호만 줄로 만든다.
+   *
+   * 번호가 겹치는 차는 줄을 새로 만들지 않고 카비어 줄의 **빈 칸만** 채운다. 카비어는
+   * 연식·주행·연료를 모르는데(진단 리포트에만 있다) 우리 DB 에는 매입할 때 적어 둔
+   * 값이 있다. 카모두 칸이 비어 보이던 까닭이 이것이다.
+   *
+   * ⚠ 카비어 값을 덮어쓰지 않는다. 저쪽 값은 진단한 사람이 차를 보고 적은 것이고
+   *   우리 값은 매입 서류에서 옮겨 적은 것이라, 둘이 다르면 저쪽이 맞다.
+   */
+  private async withOurVehicles(rows: CarviorShopRow[], since?: string): Promise<CarviorShopRow[]> {
+    let cars: OurVehicle[];
+    try {
+      cars = await this.prisma.managedVehicle.findMany({
+        select: {
+          id: true,
+          vehicleNumber: true,
+          vehicleModel: true,
+          modelYear: true,
+          mileage: true,
+          fuel: true,
+          priceManwon: true,
+          soldDate: true,
+          prepared: true,
+          advertised: true,
+          brokered: true,
+          createdAt: true,
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 3000,
+      });
+    } catch (e) {
+      // 차량 관리를 안 쓰는 상사도 있다 — 카비어에서 온 줄만 그대로 보낸다
+      this.logger.warn(`우리 차고를 못 읽었습니다: ${(e as Error).message}`);
+      return rows;
+    }
+    if (!cars.length) return rows;
+
+    const fromCarvior = new Set<string>();
+    for (const r of rows) {
+      const k = CarviorService.plateKey(r.carNumber);
+      if (k) fromCarvior.add(k);
+    }
+
+    // 같은 번호가 두 줄이면 최근에 들어온 것만 — 번호는 유일하지만 공백·하이픈이
+    // 섞인 옛 줄이 남아 있을 수 있다.
+    const facts = new Map<string, OurVehicle>();
+    const ours: OurVehicle[] = [];
+    for (const c of cars) {
+      const k = CarviorService.plateKey(c.vehicleNumber);
+      if (!k || facts.has(k)) continue;
+      facts.set(k, c);
+      if (!fromCarvior.has(k) && !CarviorService.soldBefore(c, since)) ours.push(c);
+    }
+
+    const photos = ours.length ? await this.ourPhotos() : new Map<string, string>();
+
+    const filled = rows.map((r) => {
+      const k = CarviorService.plateKey(r.carNumber);
+      const c = k ? facts.get(k) : undefined;
+      if (!c) return r;
+      return {
+        ...r,
+        title: r.title || c.vehicleModel || null,
+        year: r.year || c.modelYear || null,
+        mileage: r.mileage ?? (c.mileage > 0 ? c.mileage : null),
+        fuel: r.fuel || c.fuel || null,
+        price: r.price ?? (c.priceManwon > 0 ? c.priceManwon : null),
+      };
+    });
+
+    const made = ours.map((c) => CarviorService.ourRow(c, photos));
+    // 날짜 내림차순 — 우리 차가 카비어 줄 사이사이에 끼어야 "언제 들어온 차"로 읽힌다
+    return [...filled, ...made].sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''));
+  }
+
+  /**
+   * 이미 넘긴 차인가 — 그것도 기간 밖으로 넘긴 차인가.
+   *
+   * 아직 안 판 차는 날짜로 자르지 않는다. 전체매물은 "지금 마당에 서 있는 차"를
+   * 보는 자리라, 재작년에 들여온 차라도 아직 서 있으면 오늘의 일이다. 반대로 넘긴
+   * 차는 기록이지, 오늘 볼 것이 아니다 — 몇 해치가 딸려 오면 서 있는 차가 묻힌다.
+   *
+   * 그래서 자르는 것은 **판 차뿐이고**, 자르는 기준은 넘긴 날이다(줄을 적은 날이
+   * 아니다 — 묶음으로 옮겨 적은 상사는 그 날짜가 다 같아서 기준이 못 된다).
+   */
+  private static soldBefore(c: OurVehicle, since?: string): boolean {
+    if (!c.soldDate) return false;
+    if (!since || !/^\d{4}-\d{2}-\d{2}$/.test(since)) return false;
+    return c.soldDate.toISOString().slice(0, 10) < since;
+  }
+
+  /** 차량 관리 차 한 대를 상사매물 줄 모양으로 옮긴다. */
+  private static ourRow(c: OurVehicle, photos: Map<string, string>): CarviorShopRow {
+    const k = CarviorService.plateKey(c.vehicleNumber);
+    const status = c.soldDate
+      ? 'sold'
+      : c.advertised
+        ? 'advertised'
+        : c.prepared
+          ? 'prepared'
+          : 'stock';
+    return {
+      kind: 'ours',
+      id: c.id,
+      carNumber: c.vehicleNumber,
+      title: c.vehicleModel || null,
+      // 알선차는 우리가 사온 차가 아니다. 집계에서 빼는 차라 줄에도 적어 둔다.
+      memo: c.brokered ? '알선차 — 우리가 사온 차가 아닙니다' : null,
+      accident: false,
+      // 카비어에 올린 적이 없는 차라 진단 리포트는 당연히 없다 — 그래서 평가사를 부른다
+      hasReport: false,
+      inspectedAt: null,
+      year: c.modelYear || null,
+      mileage: c.mileage > 0 ? c.mileage : null,
+      fuel: c.fuel || null,
+      transmission: null,
+      color: null,
+      // 차량 관리는 만원 단위로 적는다 — store_items 와 같아서 그대로 둔다
+      price: c.priceManwon > 0 ? c.priceManwon : null,
+      photo: (k && photos.get(k)) || null,
+      ownerName: null,
+      ownerPhone: null,
+      status,
+      saleStage: null,
+      selfRegistered: false,
+      at: c.createdAt.toISOString(),
+    };
+  }
+
+  /**
+   * 우리 사진첩에서 차마다 한 장 — 앞모습 먼저.
+   *
+   * "상사별로 이런 건 사진이 왜 없어?" 를 들었던 자리다. 카비어에 올린 적 없는 차는
+   * 저쪽에 사진이 있을 수가 없는데, 우리 사진첩에는 매입할 때 찍어 둔 것이 있다.
+   *
+   * 가장 최근에 찍은 묶음부터 본다. 그 묶음이 비어 있으면(묶음만 만들고 안 올린 날)
+   * 그 전 묶음에서 찾는다 — 빈 묶음 하나 때문에 사진 있는 차가 사진 없는 차로 보이면 안 된다.
+   */
+  private async ourPhotos(): Promise<Map<string, string>> {
+    const found = new Map<string, string>();
+    let sets: { vehicleNumber: string; photos: { slot: string; url: string }[] }[];
+    try {
+      sets = await this.prisma.vehiclePhotoSet.findMany({
+        select: { vehicleNumber: true, photos: { select: { slot: true, url: true } } },
+        orderBy: { shotOn: 'desc' },
+        take: 2000,
+      });
+    } catch (e) {
+      // 사진첩을 안 쓰는 상사 — 사진 칸만 비우고 간다
+      this.logger.warn(`차량 사진을 못 읽었습니다: ${(e as Error).message}`);
+      return found;
+    }
+
+    for (const s of sets) {
+      const k = CarviorService.plateKey(s.vehicleNumber);
+      if (!k || found.has(k)) continue;
+      const pick =
+        OUR_PHOTO_ORDER.map((slot) => s.photos.find((p) => p.slot === slot)?.url).find(Boolean) ??
+        s.photos[0]?.url;
+      if (pick) found.set(k, pick);
+    }
+    return found;
   }
 
   /** 차량번호에서 공백·하이픈을 털어 낸 맞춤 열쇠. 짧으면 안 쓴다(빈 값끼리 묶이는 것을 막는다). */
