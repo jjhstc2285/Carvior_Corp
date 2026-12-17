@@ -278,6 +278,23 @@ export interface CarviorDriver {
 /** carvior.store 회원 조회 결과 — 저쪽이 내보내는 것만 담는다. */
 
 /** 상사매물 한 줄 — 매물과 검차가 같은 모양이라야 화면이 한 표로 그린다. */
+/** 주차관리가 쓰는 상태 글자 — 상사매물 줄에도 같은 말로 적는다. */
+const PARKING_STATUS_KO: Record<string, string> = {
+  DISPLAY: '전시중',
+  SOLD: '판매완료',
+  RESERVED: '예약중',
+  MOVING: '이동중',
+  REPAIR: '수정중',
+};
+
+/** 주차장에 서 있는 자리 — 상사 DB 에서 붙인다(카비어는 이 값을 모른다) */
+export type CarviorShopParking = {
+  /** 화면에 그대로 적는 한 줄 — 예: "B4F-B05 9구역 앞" */
+  where: string;
+  /** 주차관리에서 매긴 상태 — 전시중·판매완료 등 */
+  status: string;
+};
+
 export type CarviorShopRow = {
   kind: 'item' | 'booking';
   id: number;
@@ -303,8 +320,9 @@ export type CarviorShopRow = {
   /** 검차에만 있는 것 */
   visitAt?: string | null;
   driver?: string | null;
-  source?: string | null;
-  requestType?: string | null;
+  requestType?: string;
+  /** 우리 주차장 어디에 서 있나 — 못 찾으면 없다 */
+  parking?: CarviorShopParking;
 };
 
 export type CarviorShopItems = {
@@ -742,7 +760,8 @@ export class CarviorService {
         return { ok: false, canEdit, reason: 'refused', bizNumber, members: [], rows: [] };
       }
       const body = (await res.json()) as Omit<CarviorShopItems, 'ok' | 'canEdit' | 'reason'>;
-      return { ok: true, canEdit, bizNumber, since: body.since, members: body.members ?? [], rows: body.rows ?? [] };
+      const rows = await this.withParking(body.rows ?? []);
+      return { ok: true, canEdit, bizNumber, since: body.since, members: body.members ?? [], rows };
     } catch (e) {
       this.logger.warn(`carvior 에 상사매물을 묻지 못했습니다: ${(e as Error).message}`);
       return { ok: false, canEdit, reason: 'unreachable', bizNumber, members: [], rows: [] };
@@ -807,6 +826,63 @@ export class CarviorService {
    * ⚠ 늘 테넌트에서 읽는다. 브라우저가 보낸 번호를 그대로 쓰면 아무 번호나 적어 넣고
    *   남의 상사 신청자 명단을 꺼내 보거나, 그 사람을 자기 밑으로 끌어올 수 있다.
    */
+  /**
+   * 상사매물 줄마다 "우리 주차장 어디" 를 붙인다.
+   *
+   * 카비어는 이 상사 주차장을 모른다 — 자리를 아는 쪽은 비즈뿐이라, 카비어에서
+   * 받아 온 줄에 여기서 얹는다. 맞추는 열쇠는 차량번호 하나다.
+   *
+   * 번호는 적는 사람마다 모양이 다르다(공백·하이픈). 그래서 DB 에 `in` 으로 묻지
+   * 않고 서 있는 차를 한 번에 읽어서 숫자·글자만 남긴 값으로 맞춘다. 한 상사
+   * 주차장이 수천 칸이 될 일은 없으니 이 편이 빠지는 게 없다.
+   *
+   * 못 찾으면 그냥 없는 채로 둔다 — 주차 모듈을 안 쓰는 상사도 있고, 주차장에
+   * 없다고 해서 매물이 아닌 것은 아니다.
+   */
+  private async withParking(rows: CarviorShopRow[]): Promise<CarviorShopRow[]> {
+    const wanted = new Set<string>();
+    for (const r of rows) {
+      const k = CarviorService.plateKey(r.carNumber);
+      if (k) wanted.add(k);
+    }
+    if (!wanted.size) return rows;
+
+    let parked: { lot: string; zone: string; slot: string; vehicleNumber: string; status: string }[];
+    try {
+      parked = await this.prisma.parkingVehicle.findMany({
+        select: { lot: true, zone: true, slot: true, vehicleNumber: true, status: true },
+        take: 5000,
+      });
+    } catch (e) {
+      // 주차 모듈을 안 쓰는 상사라면 여기서 멈출 이유가 없다 — 자리만 비우고 간다
+      this.logger.warn(`주차 자리를 못 읽었습니다: ${(e as Error).message}`);
+      return rows;
+    }
+
+    const byPlate = new Map<string, CarviorShopParking>();
+    for (const p of parked) {
+      const k = CarviorService.plateKey(p.vehicleNumber);
+      if (!k || !wanted.has(k) || byPlate.has(k)) continue;
+      byPlate.set(k, {
+        where: [p.lot, p.zone, p.slot].filter(Boolean).join(' '),
+        status: PARKING_STATUS_KO[p.status] ?? p.status,
+      });
+    }
+    if (!byPlate.size) return rows;
+
+    return rows.map((r) => {
+      const k = CarviorService.plateKey(r.carNumber);
+      const hit = k ? byPlate.get(k) : undefined;
+      return hit ? { ...r, parking: hit } : r;
+    });
+  }
+
+  /** 차량번호에서 공백·하이픈을 털어 낸 맞춤 열쇠. 짧으면 안 쓴다(빈 값끼리 묶이는 것을 막는다). */
+  private static plateKey(raw: string | null | undefined): string | null {
+    const k = (raw ?? '').replace(/[\s-]/g, '');
+    return k.length >= 5 ? k : null;
+  }
+
   private async myBizNumber(): Promise<string> {
     const tenantId = currentTenantId();
     if (tenantId == null) return '';

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle, Car, Check, Pencil, RefreshCw, Search, ShieldCheck, UserPlus, X,
+  AlertTriangle, Car, Check, MapPin, Pencil, RefreshCw, Search, ShieldCheck, UserPlus, X,
 } from 'lucide-react';
 import { api } from '../../lib/api';
 
@@ -43,6 +43,8 @@ interface ShopRow {
   driver?: string | null;
   source?: string | null;
   requestType?: string | null;
+  /** 우리 주차장 어디에 서 있나 — 비즈 주차관리에서 붙여 준 값 */
+  parking?: { where: string; status: string };
 }
 
 interface ShopItems {
@@ -205,7 +207,7 @@ export default function ShopItemsModule() {
       if (owner !== 'all' && (r.ownerName ?? '') !== owner) return false;
       if (!key) return true;
       // 차량번호·차명·담당자·메모 — 상사에서 찾을 때 쓰는 네 가지
-      return [r.carNumber, r.title, r.ownerName, r.memo]
+      return [r.carNumber, r.title, r.ownerName, r.memo, r.parking?.where]
         .some(v => (v ?? '').toLowerCase().includes(key));
     });
   }, [data, kind, owner, q, showPast]);
@@ -408,6 +410,7 @@ export default function ShopItemsModule() {
           <div className="hidden items-center gap-3 border-b border-slate-100 bg-slate-50/60 px-3 py-2 text-[11px] font-semibold text-slate-400 lg:flex">
             <span className="w-[92px] shrink-0">사진</span>
             <span className="min-w-0 flex-1">차량</span>
+            <span className="w-28 shrink-0">주차위치</span>
             <span className="w-20 shrink-0 text-center">상태</span>
             <span className="w-24 shrink-0 text-right">가격</span>
             <span className="w-24 shrink-0 text-right">담당자</span>
@@ -578,6 +581,12 @@ function ShopLine({ row: r }: { row: ShopRow }) {
           {spec && ` · ${spec}`}
         </p>
         {sub && <p className="truncate text-[11px] text-slate-400">{sub}</p>}
+        {r.parking && (
+          <p className="flex items-center gap-1 truncate text-[11px] text-slate-500 lg:hidden">
+            <MapPin size={10} className="shrink-0 text-slate-400" />
+            {r.parking.where} · {r.parking.status}
+          </p>
+        )}
         {/* 좁은 화면에는 칸이 안 들어간다 — 값만 제목 밑으로 내린다 */}
         <p className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-400 lg:hidden">
           {st && <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${st.tone}`}>{st.label}</span>}
@@ -586,6 +595,17 @@ function ShopLine({ row: r }: { row: ShopRow }) {
         </p>
       </div>
 
+      {/* 주차 자리는 비즈 주차관리에서 온다 — 카비어는 이 값을 모른다 */}
+      <span className="hidden w-28 shrink-0 lg:block">
+        {r.parking ? (
+          <span className="flex items-center gap-1 text-[11px] text-slate-600">
+            <MapPin size={11} className="shrink-0 text-slate-400" />
+            <span className="truncate" title={`${r.parking.where} · ${r.parking.status}`}>{r.parking.where}</span>
+          </span>
+        ) : (
+          <span className="text-[11px] text-slate-300">-</span>
+        )}
+      </span>
       <span className="hidden w-20 shrink-0 text-center lg:block">
         {st ? (
           <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${st.tone}`}>{st.label}</span>
