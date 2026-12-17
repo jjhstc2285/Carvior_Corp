@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle, Car, Check, MapPin, Pencil, RefreshCw, Search, ShieldCheck, UserPlus, X,
+  AlertTriangle, Check, MapPin, Pencil, RefreshCw, Search, ShieldCheck, UserPlus, X,
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import type { Role } from '../../types';
+import { useStore } from '../../store';
+import { useParkingLayout } from '../parking/useParkingLayout';
+import { slotsOf } from '../../lib/parkingLayout';
 
 /**
  * 상사매물 — 우리 상사 사람이 carvior.store 에 올린 차와 거기서 신청한 검차.
@@ -45,7 +48,9 @@ interface ShopRow {
   source?: string | null;
   requestType?: string | null;
   /** 우리 주차장 어디에 서 있나 — 비즈 주차관리에서 붙여 준 값 */
-  parking?: { where: string; status: string };
+  parking?: { id: string; lot: string; zone: string; slot: string; where: string; status: string };
+  /** 'LISTED' 면 스마트옥션에 이미 올라가 있다 */
+  saleStatus?: string | null;
 }
 
 interface ShopItems {
@@ -119,6 +124,18 @@ function shortDate(v: string | null | undefined): string {
  * 앉아 있었다. 사진이 없는 것도 취소라서 진단을 안 간 것인데, 줄만 봐서는
  * 사진이 빠진 걸로 읽힌다. 상태를 적으면 그 줄이 왜 그 모양인지가 같이 읽힌다.
  */
+/** 주차 상태 — 서버는 코드로, 화면은 우리말로 */
+const PARKING_STATUS_LABEL: Record<string, string> = {
+  DISPLAY: '전시중',
+  RESERVED: '예약중',
+  SOLD: '판매완료',
+  MOVING: '이동중',
+  REPAIR: '수정중',
+};
+const PARKING_STATUS_KEY: Record<string, string> = Object.fromEntries(
+  Object.entries(PARKING_STATUS_LABEL).map(([k, v]) => [v, k]),
+);
+
 const ITEM_STATUS: Record<string, { label: string; tone: string; past?: true }> = {
   active: { label: '판매중', tone: 'bg-emerald-50 text-emerald-600' },
   pending: { label: '검토중', tone: 'bg-amber-50 text-amber-600' },
@@ -154,6 +171,8 @@ export default function ShopItemsModule({ role }: { role: Role }) {
     것은 막은 게 아니다).
   */
   const canAct = role === 'ADMIN';
+  const { state } = useStore();
+  const { lots } = useParkingLayout();
   const [data, setData] = useState<ShopItems | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -161,24 +180,35 @@ export default function ShopItemsModule({ role }: { role: Role }) {
   const [owner, setOwner] = useState('all');
   const [q, setQ] = useState('');
   const [showPast, setShowPast] = useState(false);
+  /*
+    언제부터 볼 것인가.
+
+    기본은 11월 이후다(그 앞은 테스트 접수라 진짜 차가 묻힌다). 그런데 그 경계
+    때문에 진단이 끝난 예전 검차가 통째로 안 보였고, "매물 올리기 단추가 어디
+    있냐"는 물음이 거기서 나왔다 — 단추가 붙을 줄 자체가 안 깔려 있었던 것이다.
+  */
+  const [since, setSince] = useState<'recent' | 'all'>('recent');
   const [applicants, setApplicants] = useState<Applicant[]>([]);
   const [reviewing, setReviewing] = useState<number | null>(null);
   /** 지금 손대고 있는 줄 — "kind-id" */
   const [acting, setActing] = useState<string | null>(null);
   /** 매물로 올리는 중인 검차 건과 적고 있는 값 */
   const [listing, setListing] = useState<{ row: ShopRow; price: string; contact: string; year: string } | null>(null);
+  /** 주차장에 세우는 중인 차와 고른 자리 */
+  const [parkingFor, setParkingFor] = useState<{ row: ShopRow; lot: string; zone: string; slot: string } | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      setData(await api<ShopItems>('/carvior/shop-items?limit=500'));
+      const q = since === 'all' ? '&since=2015-01-01' : '';
+      setData(await api<ShopItems>(`/carvior/shop-items?limit=500${q}`));
     } catch (e) {
       setError(e instanceof Error ? e.message : '불러오지 못했습니다.');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [since]);
 
   /*
     소속 신청은 따로 읽는다 — 매물이 못 떠도(번호 미등록 등) 신청은 보여야 한다.
@@ -230,13 +260,58 @@ export default function ShopItemsModule({ role }: { role: Role }) {
           bookingId: listing.row.id,
           priceManWon: Number(listing.price),
           contact: listing.contact,
-          year: listing.year ? Number(listing.year) : undefined,
         },
       });
       setListing(null);
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : '올리지 못했습니다.');
+    } finally {
+      setActing(null);
+    }
+  };
+
+  /**
+   * 주차장에 세운다 — 주차관리의 등록과 같은 자리(POST /parking)를 쓴다.
+   *
+   * 여기서 따로 쓰지 않는 까닭: 한 칸에 한 대라는 규칙과 중복 검사가 그 안에 있다.
+   * 베껴 쓰면 상사매물로 들어온 차만 두 대가 겹치는 날이 온다.
+   */
+  const park = async () => {
+    if (!parkingFor) return;
+    const { row, lot, zone, slot } = parkingFor;
+    const employeeId = state.currentEmployeeId;
+    if (!employeeId) { setError('로그인 정보를 찾지 못했습니다.'); return; }
+    setActing(`${row.kind}-${row.id}`);
+    try {
+      await api('/parking', {
+        method: 'POST',
+        body: {
+          lot, zone, slot,
+          vehicleNumber: row.carNumber ?? '',
+          vehicleModel: row.title ?? row.carNumber ?? '차명 미정',
+          employeeId,
+          memo: '상사매물에서 등록',
+        },
+      });
+      setParkingFor(null);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '주차장에 세우지 못했습니다.');
+    } finally {
+      setActing(null);
+    }
+  };
+
+  /** 주차 상태 바꾸기 — 전시중·예약중·판매완료·이동중·수정중 */
+  const setParkingStatus = async (r: ShopRow, status: string) => {
+    if (!r.parking) return;
+    setActing(`${r.kind}-${r.id}`);
+    try {
+      await api(`/parking/${r.parking.id}`, { method: 'PATCH', body: { status } });
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '상태를 바꾸지 못했습니다.');
     } finally {
       setActing(null);
     }
@@ -403,6 +478,17 @@ export default function ShopItemsModule({ role }: { role: Role }) {
           </button>
         ))}
 
+        <button
+          onClick={() => setSince(v => (v === 'recent' ? 'all' : 'recent'))}
+          className={`rounded-xl px-3 py-2 text-xs font-semibold transition-colors ${
+            since === 'all'
+              ? 'bg-slate-700 text-white'
+              : 'bg-white text-slate-400 ring-1 ring-slate-200 hover:ring-slate-300'
+          }`}
+        >
+          {since === 'all' ? '전체 기간' : '11월 이후'}
+        </button>
+
         {counts.past > 0 && (
           <button
             onClick={() => setShowPast(v => !v)}
@@ -455,28 +541,51 @@ export default function ShopItemsModule({ role }: { role: Role }) {
           {data?.rows.length ? '찾는 차가 없습니다.' : '아직 올라온 차가 없습니다.'}
         </p>
       ) : (
-        <div className="overflow-hidden rounded-2xl bg-white ring-1 ring-slate-200">
-          {/* 머리 줄은 칸이 넉넉할 때만 — 좁으면 값이 제목 밑으로 내려가서 머리가 맞지 않는다 */}
-          <div className="hidden items-center gap-3 border-b border-slate-100 bg-slate-50/60 px-3 py-2 text-[11px] font-semibold text-slate-400 lg:flex">
-            <span className="w-[92px] shrink-0">사진</span>
-            <span className="min-w-0 flex-1">차량</span>
-            <span className="w-28 shrink-0">주차위치</span>
-            <span className="w-20 shrink-0 text-center">상태</span>
-            <span className="w-24 shrink-0 text-right">가격</span>
-            <span className="w-24 shrink-0 text-right">담당자</span>
-            <span className="w-16 shrink-0 text-right">등록일</span>
-            {canAct && <span className="w-24 shrink-0 text-right">작업</span>}
-          </div>
-          {rows.map(r => (
-            <ShopLine
-              key={`${r.kind}-${r.id}`}
-              row={r}
-              canAct={canAct}
-              busy={acting === `${r.kind}-${r.id}`}
-              onSold={() => void toggleSold(r)}
-              onList={() => setListing({ row: r, price: '', contact: r.ownerPhone ?? '', year: r.year ?? '' })}
-            />
-          ))}
+        <div className="overflow-x-auto rounded-2xl bg-white ring-1 ring-slate-200">
+          <table className="w-full min-w-[1180px] border-collapse text-left">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50/60 text-[11px] text-slate-400">
+                  <th className="whitespace-nowrap px-2 py-2 font-semibold">차량번호</th>
+                  <th className="whitespace-nowrap px-2 py-2 font-semibold">차종</th>
+                  <th className="whitespace-nowrap px-2 py-2 font-semibold">주차위치</th>
+                  <th className="whitespace-nowrap px-2 py-2 font-semibold">관리</th>
+                  <th className="whitespace-nowrap px-2 py-2 font-semibold">담당자</th>
+                  <th className="whitespace-nowrap px-2 py-2 font-semibold">사진</th>
+                  <th className="whitespace-nowrap px-2 py-2 font-semibold">차량·판매자 메모</th>
+                  <th className="whitespace-nowrap px-2 py-2 font-semibold">상태</th>
+                  <th className="whitespace-nowrap px-2 py-2 font-semibold text-right">연식</th>
+                  <th className="whitespace-nowrap px-2 py-2 font-semibold text-right">주행(km)</th>
+                  <th className="whitespace-nowrap px-2 py-2 font-semibold">연료</th>
+                  <th className="whitespace-nowrap px-2 py-2 font-semibold">미션</th>
+                  <th className="whitespace-nowrap px-2 py-2 font-semibold">색상</th>
+                  <th className="whitespace-nowrap px-2 py-2 font-semibold text-right">가격(만원)</th>
+                  <th className="whitespace-nowrap px-2 py-2 font-semibold text-right">등록일</th>
+                {canAct && <th className="whitespace-nowrap px-2 py-2 text-right font-semibold">작업</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map(r => (
+                <ShopLine
+                  key={`${r.kind}-${r.id}`}
+                  row={r}
+                  canAct={canAct}
+                  busy={acting === `${r.kind}-${r.id}`}
+                  onSold={() => void toggleSold(r)}
+                  onList={() => setListing({ row: r, price: '', contact: r.ownerPhone ?? '', year: r.year ?? '' })}
+                  onPark={() => {
+                    const first = lots[0];
+                    setParkingFor({
+                      row: r,
+                      lot: first?.lot ?? '',
+                      zone: first?.zones[0] ?? '',
+                      slot: first ? (slotsOf(first)[0] ?? '') : '',
+                    });
+                  }}
+                  onParkingStatus={st => void setParkingStatus(r, st)}
+                />
+              ))}
+            </tbody>
+          </table>
         </div>
       )}
 
@@ -498,7 +607,7 @@ export default function ShopItemsModule({ role }: { role: Role }) {
           >
             <div className="mb-3 flex items-start justify-between gap-2">
               <div className="min-w-0">
-                <p className="text-sm font-bold text-slate-900">매물로 올리기</p>
+                <p className="text-sm font-bold text-slate-900">스마트옥션 출품</p>
                 <p className="truncate text-[11px] text-slate-400">
                   {listing.row.title ?? listing.row.carNumber ?? '검차 건'}
                 </p>
@@ -509,7 +618,7 @@ export default function ShopItemsModule({ role }: { role: Role }) {
             </div>
 
             <label className="mb-2 block">
-              <span className="text-[11px] font-semibold text-slate-500">판매가 (만원)</span>
+              <span className="text-[11px] font-semibold text-slate-500">희망가 (만원)</span>
               <input
                 type="number"
                 value={listing.price}
@@ -529,20 +638,10 @@ export default function ShopItemsModule({ role }: { role: Role }) {
               />
             </label>
 
-            <label className="mb-3 block">
-              <span className="text-[11px] font-semibold text-slate-500">연식 (선택)</span>
-              <input
-                type="number"
-                value={listing.year}
-                onChange={e => setListing(v => (v ? { ...v, year: e.target.value } : v))}
-                placeholder="2022"
-                className="mt-1 w-full rounded-xl bg-slate-50 px-3 py-2 text-sm outline-none ring-1 ring-slate-200 focus:ring-indigo-400"
-              />
-            </label>
-
             <p className="mb-3 rounded-xl bg-slate-50 px-3 py-2 text-[11px] leading-relaxed text-slate-500">
-              차명·주행·색상·사진은 진단에서 가져옵니다. 올린 뒤 카비어 검토를 거쳐
-              게시되며, 그동안 상사매물에는 <b>검토중</b>으로 보입니다.
+              차 정보와 사진은 진단에서 가져옵니다. 올리면 <b>딜러 입찰이 바로 시작</b>됩니다.
+              스마트옥션은 매물과 다른 자리라 상사매물에 매물 줄로 생기지 않고, 이 검차 줄에
+              <b> 출품됨</b>이 붙습니다.
             </p>
 
             <div className="flex gap-2">
@@ -557,7 +656,102 @@ export default function ShopItemsModule({ role }: { role: Role }) {
                 disabled={!listing.price || !listing.contact || acting !== null}
                 className="flex-1 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-bold text-white hover:bg-indigo-500 disabled:opacity-40"
               >
-                {acting ? '올리는 중…' : '매물로 올리기'}
+                {acting ? '올리는 중…' : '스마트옥션에 출품'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+
+      {/*
+        주차장에 세우기 — 자리는 주차관리가 쓰는 구조 그대로 고른다.
+
+        여기에 칸 이름을 박아 두면 차량관리팀이 배치도를 고쳐도 이 창만 옛 자리를
+        내민다. 그래서 같은 곳(useParkingLayout)에서 받아 쓴다.
+      */}
+      {parkingFor && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+          onClick={() => setParkingFor(null)}
+        >
+          <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl" onClick={e => e.stopPropagation()}>
+            <div className="mb-3 flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-slate-900">주차장에 세우기</p>
+                <p className="truncate text-[11px] text-slate-400">
+                  {parkingFor.row.carNumber} · {parkingFor.row.title ?? '차명 미정'}
+                </p>
+              </div>
+              <button onClick={() => setParkingFor(null)} className="shrink-0 text-slate-400 hover:text-slate-600">
+                <X size={16} />
+              </button>
+            </div>
+
+            <label className="mb-2 block">
+              <span className="text-[11px] font-semibold text-slate-500">주차장</span>
+              <select
+                value={parkingFor.lot}
+                onChange={e => {
+                  const lot = lots.find(l => l.lot === e.target.value);
+                  setParkingFor(v => v && {
+                    ...v,
+                    lot: e.target.value,
+                    zone: lot?.zones[0] ?? '',
+                    slot: lot ? (slotsOf(lot)[0] ?? '') : '',
+                  });
+                }}
+                className="mt-1 w-full rounded-xl bg-slate-50 px-3 py-2 text-sm outline-none ring-1 ring-slate-200 focus:ring-indigo-400"
+              >
+                {lots.map(l => <option key={l.lot} value={l.lot}>{l.label || l.lot}</option>)}
+              </select>
+            </label>
+
+            <div className="mb-3 grid grid-cols-2 gap-2">
+              <label className="block">
+                <span className="text-[11px] font-semibold text-slate-500">구역</span>
+                <select
+                  value={parkingFor.zone}
+                  onChange={e => setParkingFor(v => v && { ...v, zone: e.target.value })}
+                  className="mt-1 w-full rounded-xl bg-slate-50 px-3 py-2 text-sm outline-none ring-1 ring-slate-200 focus:ring-indigo-400"
+                >
+                  {(lots.find(l => l.lot === parkingFor.lot)?.zones ?? []).map(z => (
+                    <option key={z} value={z}>{z}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="block">
+                <span className="text-[11px] font-semibold text-slate-500">위치</span>
+                <select
+                  value={parkingFor.slot}
+                  onChange={e => setParkingFor(v => v && { ...v, slot: e.target.value })}
+                  className="mt-1 w-full rounded-xl bg-slate-50 px-3 py-2 text-sm outline-none ring-1 ring-slate-200 focus:ring-indigo-400"
+                >
+                  {(() => {
+                    const lot = lots.find(l => l.lot === parkingFor.lot);
+                    return (lot ? slotsOf(lot) : []).map(sl => <option key={sl} value={sl}>{sl}</option>);
+                  })()}
+                </select>
+              </label>
+            </div>
+
+            <p className="mb-3 rounded-xl bg-slate-50 px-3 py-2 text-[11px] leading-relaxed text-slate-500">
+              한 칸에는 한 대만 섭니다. 이미 차가 있는 칸을 고르면 주차관리가 막습니다.
+            </p>
+
+            <div className="flex gap-2">
+              <button
+                onClick={() => setParkingFor(null)}
+                className="flex-1 rounded-xl bg-slate-100 px-3 py-2 text-xs font-bold text-slate-500 hover:bg-slate-200"
+              >
+                그만두기
+              </button>
+              <button
+                onClick={() => void park()}
+                disabled={!parkingFor.lot || !parkingFor.zone || !parkingFor.slot || acting !== null}
+                className="flex-1 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-bold text-white hover:bg-indigo-500 disabled:opacity-40"
+              >
+                {acting ? '세우는 중…' : '여기 세우기'}
               </button>
             </div>
           </div>
@@ -566,7 +760,8 @@ export default function ShopItemsModule({ role }: { role: Role }) {
 
       {!loading && rows.length > 0 && (
         <p className="text-right text-[11px] text-slate-400">
-          {rows.length}건{data?.since ? ` · ${data.since.replace(/-/g, '.')} 이후` : ''}
+          검색결과 {rows.length}건
+          {since === 'all' ? ' · 전체 기간' : data?.since ? ` · ${data.since.replace(/-/g, '.')} 이후` : ''}
         </p>
       )}
     </div>
@@ -657,12 +852,13 @@ function BizNumberEditor({ current, onSaved }: { current: string; onSaved: () =>
 }
 
 /**
- * 한 줄에 한 대 — 상사에서 쓰시던 표와 같은 모양.
+ * 한 줄에 한 대 — 상사에서 쓰시던 표와 같은 칸 차례.
  *
- * 카드로 깔아 봤더니, 한 줄에 네 대씩 들어가는 대신 줄마다 높이가 들쭉날쭉했다.
- * 상사에서 이 목록으로 하는 일은 "우리 차가 몇 대고 뭐가 있나"를 위에서 아래로
- * 훑는 것이라, 눈이 한 세로줄을 따라가야 빠르다. 사진은 왼쪽에 한 장 — 외관 첫
- * 장만 오고, 없으면 비워 둔다.
+ * 차량번호 · 차종 · 주차위치 · 관리 · 담당자 · 사진 · 메모 · 상태 · 연식 · 주행 ·
+ * 연료 · 미션 · 색상 · 가격. 값을 제목 밑에 겹쳐 쌓지 않고 칸마다 세로로 줄을
+ * 세운다 — 같은 칸을 위아래로 훑어야 "주행 많은 차", "값 싼 차"가 눈에 띈다.
+ *
+ * 좁은 화면에서는 표를 통째로 옆으로 민다. 칸을 줄이면 상사에서 보던 자리가 사라진다.
  */
 function ShopLine({
   row: r,
@@ -670,125 +866,153 @@ function ShopLine({
   busy,
   onSold,
   onList,
+  onPark,
+  onParkingStatus,
 }: {
   row: ShopRow;
   canAct: boolean;
   busy: boolean;
   onSold: () => void;
   onList: () => void;
+  onPark: () => void;
+  onParkingStatus: (status: string) => void;
 }) {
-  const spec = [r.year, r.mileage != null ? `${r.mileage.toLocaleString()}km` : null, r.fuel, r.transmission]
-    .filter(Boolean)
-    .join(' · ');
-
-  // 검차는 값보다 "언제 누가 가나"가 먼저다. 매물은 상사에서 적어 둔 메모가 먼저다.
   const st = statusOf(r);
 
   /*
     사진이 없는 자리에 이유를 적는다.
 
-    "왜 사진이 없냐"는 물음이 나온 자리다. 진단을 가야 사진이 생기는데, 취소된
-    건은 아무도 안 갔으니 사진이 있을 수가 없다. 빈 네모만 두면 사진이 빠진
-    것처럼 보이고, 없는 사진을 찾으러 사람이 움직인다.
+    진단을 가야 사진이 생기는데, 취소된 건은 아무도 안 갔으니 사진이 있을 수가
+    없다. 빈 네모만 두면 사진이 빠진 것처럼 보이고, 없는 사진을 찾으러 사람이 움직인다.
   */
-  const noPhotoWhy = r.kind === 'booking'
-    ? (r.status === 'CANCELLED' ? '취소' : r.hasReport ? '사진 없음' : '진단 전')
-    : '사진 없음';
+  const noPhotoWhy = r.kind === 'booking' ? (r.hasReport ? '사진없음' : '진단전') : '사진없음';
 
-  const sub = r.kind === 'booking'
-    ? [r.visitAt ? `방문 ${String(r.visitAt).slice(0, 16).replace('T', ' ')}` : null, r.driver].filter(Boolean).join(' · ')
-    : r.memo ?? '';
-
-  const price = r.price == null
-    ? <span className="font-medium text-slate-300">미정</span>
-    : manWon(r.price);
+  const td = 'px-2 py-1.5 align-middle';
 
   return (
-    <div className="flex items-center gap-3 border-b border-slate-100 px-3 py-2.5 last:border-b-0 hover:bg-slate-50/70">
-      <div className="h-[58px] w-[78px] shrink-0 overflow-hidden rounded-lg bg-slate-100 sm:h-[64px] sm:w-[92px]">
-        {r.photo ? (
-          <img src={r.photo} alt="" loading="lazy" className="h-full w-full object-cover" />
-        ) : (
-          <div className="flex h-full w-full flex-col items-center justify-center gap-0.5 text-slate-300">
-            <Car size={18} />
-            <span className="text-[9px] font-semibold leading-none">{noPhotoWhy}</span>
-          </div>
-        )}
-      </div>
+    <tr className="border-b border-slate-100 last:border-b-0 hover:bg-slate-50/70">
+      {/* 매물인지 검차인지는 왼쪽 색 띠로 — 칸을 하나 더 쓰지 않는다 */}
+      <td className={`${td} border-l-[3px] ${r.kind === 'item' ? 'border-l-indigo-500' : 'border-l-emerald-500'}`}>
+        <span className="whitespace-nowrap text-xs font-bold text-slate-900">
+          {r.carNumber ?? <span className="font-medium text-slate-300">번호 미정</span>}
+        </span>
+      </td>
 
-      <div className="min-w-0 flex-1">
-        <p className="flex items-center gap-1.5">
-          <span
-            className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold ${
-              r.kind === 'item' ? 'bg-indigo-50 text-indigo-600' : 'bg-emerald-50 text-emerald-600'
-            }`}
-          >
-            {r.kind === 'item' ? '매물' : '검차'}
-          </span>
-          <span className="truncate text-sm font-bold text-slate-900">{r.title ?? '차명 미정'}</span>
-          {/* 진단이 붙은 차는 한눈에 — 상사에서 값을 매길 때 가장 먼저 보는 것이다 */}
-          {r.hasReport && <ShieldCheck size={13} className="shrink-0 text-emerald-500" />}
-          {r.kind === 'item' && !r.accident && (
-            <span className="shrink-0 text-[10px] font-semibold text-slate-400">무사고</span>
-          )}
-        </p>
-        <p className="mt-0.5 truncate text-[11px] text-slate-400">
-          {r.carNumber ?? '번호 미정'}
-          {spec && ` · ${spec}`}
-        </p>
-        {sub && <p className="truncate text-[11px] text-slate-400">{sub}</p>}
-        {r.parking && (
-          <p className="flex items-center gap-1 truncate text-[11px] text-slate-500 lg:hidden">
-            <MapPin size={10} className="shrink-0 text-slate-400" />
-            {r.parking.where} · {r.parking.status}
-          </p>
-        )}
-        {/* 좁은 화면에는 칸이 안 들어간다 — 값만 제목 밑으로 내린다 */}
-        <p className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-400 lg:hidden">
-          {st && <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${st.tone}`}>{st.label}</span>}
-          <span className="font-black text-indigo-600">{price}</span>
-          {r.ownerName ? ` · ${r.ownerName}` : ''} · {shortDate(r.at)}
-        </p>
-      </div>
+      <td className={`${td} max-w-[220px]`}>
+        <span className="flex items-center gap-1">
+          <span className="truncate text-xs font-semibold text-slate-700">{r.title ?? '차명 미정'}</span>
+          {r.hasReport && <ShieldCheck size={12} className="shrink-0 text-emerald-500" />}
+        </span>
+      </td>
 
-      {/* 주차 자리는 비즈 주차관리에서 온다 — 카비어는 이 값을 모른다 */}
-      <span className="hidden w-28 shrink-0 lg:block">
+      {/* 주차위치 — 비즈 주차관리에서 온다. 카비어는 이 값을 모른다 */}
+      <td className={`${td} whitespace-nowrap`}>
         {r.parking ? (
           <span className="flex items-center gap-1 text-[11px] text-slate-600">
             <MapPin size={11} className="shrink-0 text-slate-400" />
-            <span className="truncate" title={`${r.parking.where} · ${r.parking.status}`}>{r.parking.where}</span>
+            {r.parking.where}
           </span>
         ) : (
           <span className="text-[11px] text-slate-300">-</span>
         )}
-      </span>
-      <span className="hidden w-20 shrink-0 text-center lg:block">
-        {st ? (
-          <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${st.tone}`}>{st.label}</span>
+      </td>
+
+      {/* 관리 — 자리에 세우거나, 세워 둔 차의 상태를 바꾼다 */}
+      <td className={`${td} whitespace-nowrap`}>
+        {!canAct ? (
+          <span className="text-[11px] text-slate-400">{r.parking?.status ?? '-'}</span>
+        ) : r.parking ? (
+          <select
+            value={PARKING_STATUS_KEY[r.parking.status] ?? 'DISPLAY'}
+            onChange={e => onParkingStatus(e.target.value)}
+            disabled={busy}
+            className="rounded bg-slate-50 px-1.5 py-1 text-[11px] text-slate-600 outline-none ring-1 ring-slate-200 focus:ring-indigo-400 disabled:opacity-40"
+          >
+            {Object.entries(PARKING_STATUS_LABEL).map(([k, v]) => (
+              <option key={k} value={k}>{v}</option>
+            ))}
+          </select>
+        ) : r.carNumber ? (
+          <button
+            onClick={onPark}
+            disabled={busy}
+            className="rounded px-1.5 py-1 text-[11px] font-semibold text-slate-400 ring-1 ring-slate-200 hover:text-indigo-600 hover:ring-indigo-300 disabled:opacity-40"
+          >
+            주차등록
+          </button>
         ) : (
           <span className="text-[11px] text-slate-300">-</span>
         )}
-      </span>
-      <span className="hidden w-24 shrink-0 text-right text-sm font-black text-indigo-600 lg:block">{price}</span>
-      <span className="hidden w-24 shrink-0 truncate text-right text-xs text-slate-500 lg:block">
-        {r.ownerName ?? '-'}
-      </span>
-      <span className="hidden w-16 shrink-0 text-right text-[11px] text-slate-400 lg:block">{shortDate(r.at)}</span>
+      </td>
+
+      <td className={`${td} whitespace-nowrap text-[11px] text-slate-600`}>{r.ownerName ?? '-'}</td>
+
+      <td className={td}>
+        <div className="h-[38px] w-[54px] overflow-hidden rounded bg-slate-100">
+          {r.photo ? (
+            <img src={r.photo} alt="" loading="lazy" className="h-full w-full object-cover" />
+          ) : (
+            <div className="flex h-full w-full items-center justify-center text-[9px] font-semibold text-slate-300">
+              {noPhotoWhy}
+            </div>
+          )}
+        </div>
+      </td>
+
+      {/* 차량·판매자 메모 — 검차는 언제 누가 가는지가 메모 자리다 */}
+      <td className={`${td} max-w-[240px]`}>
+        <span className="block truncate text-[11px] text-slate-400">
+          {r.kind === 'booking'
+            ? [r.visitAt ? `방문 ${String(r.visitAt).slice(0, 16).replace('T', ' ')}` : null, r.driver]
+                .filter(Boolean)
+                .join(' · ') || '-'
+            : r.memo || '-'}
+        </span>
+      </td>
+
+      <td className={`${td} whitespace-nowrap`}>
+        <span className="flex items-center gap-1">
+          {st ? (
+            <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${st.tone}`}>{st.label}</span>
+          ) : (
+            <span className="text-[11px] text-slate-300">-</span>
+          )}
+          {r.saleStatus === 'LISTED' && (
+            <span className="rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-bold text-violet-600">출품</span>
+          )}
+        </span>
+      </td>
+
+      <td className={`${td} whitespace-nowrap text-right text-[11px] text-slate-500`}>{r.year ?? '-'}</td>
+      <td className={`${td} whitespace-nowrap text-right text-[11px] text-slate-500`}>
+        {r.mileage != null ? r.mileage.toLocaleString() : '-'}
+      </td>
+      <td className={`${td} whitespace-nowrap text-[11px] text-slate-500`}>{r.fuel ?? '-'}</td>
+      <td className={`${td} whitespace-nowrap text-[11px] text-slate-500`}>{r.transmission ?? '-'}</td>
+      <td className={`${td} whitespace-nowrap text-[11px] text-slate-500`}>{r.color ?? '-'}</td>
+
+      <td className={`${td} whitespace-nowrap text-right`}>
+        {r.price == null ? (
+          <span className="text-[11px] text-slate-300">미정</span>
+        ) : (
+          <span className="text-sm font-black text-indigo-600">{manWon(r.price)}</span>
+        )}
+      </td>
+
+      <td className={`${td} whitespace-nowrap text-right text-[11px] text-slate-400`}>{shortDate(r.at)}</td>
 
       {/*
-        단추는 그 줄에 뜻이 있을 때만 둔다.
-
-        매물은 판매완료(되돌리기), 진단 끝난 검차는 매물 올리기. 끝난 줄에 단추를
-        깔면 되돌릴 수 없는 것을 되돌리려다 오류만 본다. 숨기기는 일부러 없다 —
-        전체매물에서 차가 사라지는 일이라 상사에서 누를 자리가 아니다.
+        단추는 그 줄에 뜻이 있을 때만 둔다. 매물은 판매완료(되돌리기), 진단 끝난
+        검차는 스마트옥션 출품. 숨기기는 일부러 없다 — 전체매물에서 차가 사라지는
+        일이라 상사에서 누를 자리가 아니다.
       */}
       {canAct && (
-        <span className="hidden w-24 shrink-0 justify-end gap-1 lg:flex">
+        <td className={`${td} whitespace-nowrap text-right`}>
           {r.kind === 'item' && (r.status === 'active' || r.status === 'pending' || r.status === 'sold') && (
             <button
               onClick={onSold}
               disabled={busy}
-              className={`rounded-lg px-2 py-1 text-[11px] font-bold transition-colors disabled:opacity-40 ${
+              className={`rounded px-2 py-1 text-[11px] font-bold transition-colors disabled:opacity-40 ${
                 r.status === 'sold'
                   ? 'bg-slate-100 text-slate-500 hover:bg-slate-200'
                   : 'bg-slate-700 text-white hover:bg-slate-600'
@@ -798,16 +1022,20 @@ function ShopLine({
             </button>
           )}
           {r.kind === 'booking' && r.status === 'COMPLETED' && (
-            <button
-              onClick={onList}
-              disabled={busy}
-              className="rounded-lg bg-indigo-600 px-2 py-1 text-[11px] font-bold text-white transition-colors hover:bg-indigo-500 disabled:opacity-40"
-            >
-              매물로
-            </button>
+            r.saleStatus === 'LISTED' ? (
+              <span className="text-[11px] font-semibold text-violet-500">출품됨</span>
+            ) : (
+              <button
+                onClick={onList}
+                disabled={busy}
+                className="rounded bg-violet-600 px-2 py-1 text-[11px] font-bold text-white transition-colors hover:bg-violet-500 disabled:opacity-40"
+              >
+                출품
+              </button>
+            )
           )}
-        </span>
+        </td>
       )}
-    </div>
+    </tr>
   );
 }

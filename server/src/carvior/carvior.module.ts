@@ -289,6 +289,11 @@ const PARKING_STATUS_KO: Record<string, string> = {
 
 /** 주차장에 서 있는 자리 — 상사 DB 에서 붙인다(카비어는 이 값을 모른다) */
 export type CarviorShopParking = {
+  /** 주차 칸 id — 화면이 상태를 바꿀 때 쓴다 */
+  id: string;
+  lot: string;
+  zone: string;
+  slot: string;
   /** 화면에 그대로 적는 한 줄 — 예: "B4F-B05 9구역 앞" */
   where: string;
   /** 주차관리에서 매긴 상태 — 전시중·판매완료 등 */
@@ -321,6 +326,8 @@ export type CarviorShopRow = {
   visitAt?: string | null;
   driver?: string | null;
   requestType?: string;
+  /** 차량 판매 상태 — 'LISTED' 면 스마트옥션에 이미 올라가 있다 */
+  saleStatus?: string | null;
   /** 우리 주차장 어디에 서 있나 — 못 찾으면 없다 */
   parking?: CarviorShopParking;
 };
@@ -723,7 +730,7 @@ export class CarviorService {
    * ⚠ 사업자등록번호는 반드시 우리 테넌트 칸에서 읽는다. 브라우저가 보낸 값을 그대로
    *   넘기면 아무 번호나 적어 넣고 남의 상사 매물을 통째로 볼 수 있다.
    */
-  async shopItems(limit = 300): Promise<CarviorShopItems> {
+  async shopItems(limit = 300, since?: string): Promise<CarviorShopItems> {
     // 번호를 적을 수 있는 사람인지는 결과와 상관없이 늘 내려 준다 — 안 그러면
     // 번호가 없을 때(바로 그때 적어야 하는데) 입력칸이 안 뜬다.
     const canEdit = isPlatformOperator();
@@ -750,6 +757,8 @@ export class CarviorService {
     }
 
     const params = new URLSearchParams({ bizNumber, limit: String(limit) });
+    // 날짜 모양일 때만 넘긴다 — 아무 글자나 실어 보내면 저쪽이 기본값으로 되돌린다
+    if (since && /^\d{4}-\d{2}-\d{2}$/.test(since)) params.set('since', since);
     try {
       const res = await fetch(`${this.baseUrl}/api/v1/internal/biz/shop-items?${params}`, {
         headers: { 'x-internal-key': this.lookupKey },
@@ -847,10 +856,10 @@ export class CarviorService {
     }
     if (!wanted.size) return rows;
 
-    let parked: { lot: string; zone: string; slot: string; vehicleNumber: string; status: string }[];
+    let parked: { id: string; lot: string; zone: string; slot: string; vehicleNumber: string; status: string }[];
     try {
       parked = await this.prisma.parkingVehicle.findMany({
-        select: { lot: true, zone: true, slot: true, vehicleNumber: true, status: true },
+        select: { id: true, lot: true, zone: true, slot: true, vehicleNumber: true, status: true },
         take: 5000,
       });
     } catch (e) {
@@ -864,6 +873,10 @@ export class CarviorService {
       const k = CarviorService.plateKey(p.vehicleNumber);
       if (!k || !wanted.has(k) || byPlate.has(k)) continue;
       byPlate.set(k, {
+        id: p.id,
+        lot: p.lot,
+        zone: p.zone,
+        slot: p.slot,
         where: [p.lot, p.zone, p.slot].filter(Boolean).join(' '),
         status: PARKING_STATUS_KO[p.status] ?? p.status,
       });
@@ -1430,8 +1443,8 @@ export class CarviorController {
    * 전 직원이 본다. 상사 번호는 서버가 테넌트에서 읽으므로 받을 것이 없다.
    */
   @Get('shop-items')
-  shopItems(@Query('limit') limit?: string) {
-    return this.carvior.shopItems(Math.min(Math.max(Number(limit) || 300, 1), 1000));
+  shopItems(@Query('limit') limit?: string, @Query('since') since?: string) {
+    return this.carvior.shopItems(Math.min(Math.max(Number(limit) || 300, 1), 1000), since);
   }
 
   /**
