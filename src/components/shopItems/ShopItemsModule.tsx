@@ -109,6 +109,39 @@ function shortDate(v: string | null | undefined): string {
   return `${String(d.getFullYear()).slice(2)}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`;
 }
 
+/**
+ * 상태 — 지금 이 차가 어디쯤인가.
+ *
+ * 전에는 안 띄웠는데, 그래서 취소된 검차가 "우리 상사 차"인 양 목록 맨 위에
+ * 앉아 있었다. 사진이 없는 것도 취소라서 진단을 안 간 것인데, 줄만 봐서는
+ * 사진이 빠진 걸로 읽힌다. 상태를 적으면 그 줄이 왜 그 모양인지가 같이 읽힌다.
+ */
+const ITEM_STATUS: Record<string, { label: string; tone: string; past?: true }> = {
+  active: { label: '판매중', tone: 'bg-emerald-50 text-emerald-600' },
+  pending: { label: '검토중', tone: 'bg-amber-50 text-amber-600' },
+  sold: { label: '판매완료', tone: 'bg-slate-100 text-slate-500', past: true },
+  closed: { label: '종료', tone: 'bg-slate-100 text-slate-500', past: true },
+  hidden: { label: '숨김', tone: 'bg-slate-100 text-slate-400', past: true },
+};
+
+const BOOKING_STATUS: Record<string, { label: string; tone: string; past?: true }> = {
+  PENDING: { label: '접수', tone: 'bg-sky-50 text-sky-600' },
+  ASSIGNED: { label: '배정', tone: 'bg-indigo-50 text-indigo-600' },
+  IN_PROGRESS: { label: '진단중', tone: 'bg-indigo-50 text-indigo-600' },
+  COMPLETED: { label: '진단완료', tone: 'bg-emerald-50 text-emerald-600' },
+  CANCELLED: { label: '취소', tone: 'bg-rose-50 text-rose-500', past: true },
+};
+
+function statusOf(r: ShopRow) {
+  const map = r.kind === 'item' ? ITEM_STATUS : BOOKING_STATUS;
+  return map[r.status ?? ''] ?? null;
+}
+
+/** 끝난 건인가 — 판매완료·종료·숨김·취소. 기본으로는 접어 둔다. */
+function isPast(r: ShopRow) {
+  return statusOf(r)?.past === true;
+}
+
 export default function ShopItemsModule() {
   const [data, setData] = useState<ShopItems | null>(null);
   const [loading, setLoading] = useState(true);
@@ -116,6 +149,7 @@ export default function ShopItemsModule() {
   const [kind, setKind] = useState<KindFilter>('all');
   const [owner, setOwner] = useState('all');
   const [q, setQ] = useState('');
+  const [showPast, setShowPast] = useState(false);
   const [applicants, setApplicants] = useState<Applicant[]>([]);
   const [reviewing, setReviewing] = useState<number | null>(null);
 
@@ -165,6 +199,8 @@ export default function ShopItemsModule() {
     const all = data?.rows ?? [];
     const key = q.trim().toLowerCase();
     return all.filter(r => {
+      // 판 차와 취소된 검차가 섞이면 "지금 우리 상사에 뭐가 있나"가 안 보인다
+      if (!showPast && isPast(r)) return false;
       if (kind !== 'all' && r.kind !== kind) return false;
       if (owner !== 'all' && (r.ownerName ?? '') !== owner) return false;
       if (!key) return true;
@@ -172,16 +208,17 @@ export default function ShopItemsModule() {
       return [r.carNumber, r.title, r.ownerName, r.memo]
         .some(v => (v ?? '').toLowerCase().includes(key));
     });
-  }, [data, kind, owner, q]);
+  }, [data, kind, owner, q, showPast]);
 
   const counts = useMemo(() => {
-    const all = data?.rows ?? [];
+    const all = (data?.rows ?? []).filter(r => showPast || !isPast(r));
     return {
       all: all.length,
       item: all.filter(r => r.kind === 'item').length,
       booking: all.filter(r => r.kind === 'booking').length,
+      past: (data?.rows ?? []).filter(isPast).length,
     };
-  }, [data]);
+  }, [data, showPast]);
 
   const owners = useMemo(() => {
     const names = new Set<string>();
@@ -314,6 +351,19 @@ export default function ShopItemsModule() {
           </button>
         ))}
 
+        {counts.past > 0 && (
+          <button
+            onClick={() => setShowPast(v => !v)}
+            className={`rounded-xl px-3 py-2 text-xs font-semibold transition-colors ${
+              showPast
+                ? 'bg-slate-700 text-white'
+                : 'bg-white text-slate-400 ring-1 ring-slate-200 hover:ring-slate-300'
+            }`}
+          >
+            지난 건 {counts.past}
+          </button>
+        )}
+
         {owners.length > 1 && (
           <select
             value={owner}
@@ -358,6 +408,7 @@ export default function ShopItemsModule() {
           <div className="hidden items-center gap-3 border-b border-slate-100 bg-slate-50/60 px-3 py-2 text-[11px] font-semibold text-slate-400 lg:flex">
             <span className="w-[92px] shrink-0">사진</span>
             <span className="min-w-0 flex-1">차량</span>
+            <span className="w-20 shrink-0 text-center">상태</span>
             <span className="w-24 shrink-0 text-right">가격</span>
             <span className="w-24 shrink-0 text-right">담당자</span>
             <span className="w-16 shrink-0 text-right">등록일</span>
@@ -472,6 +523,19 @@ function ShopLine({ row: r }: { row: ShopRow }) {
     .join(' · ');
 
   // 검차는 값보다 "언제 누가 가나"가 먼저다. 매물은 상사에서 적어 둔 메모가 먼저다.
+  const st = statusOf(r);
+
+  /*
+    사진이 없는 자리에 이유를 적는다.
+
+    "왜 사진이 없냐"는 물음이 나온 자리다. 진단을 가야 사진이 생기는데, 취소된
+    건은 아무도 안 갔으니 사진이 있을 수가 없다. 빈 네모만 두면 사진이 빠진
+    것처럼 보이고, 없는 사진을 찾으러 사람이 움직인다.
+  */
+  const noPhotoWhy = r.kind === 'booking'
+    ? (r.status === 'CANCELLED' ? '취소' : r.hasReport ? '사진 없음' : '진단 전')
+    : '사진 없음';
+
   const sub = r.kind === 'booking'
     ? [r.visitAt ? `방문 ${String(r.visitAt).slice(0, 16).replace('T', ' ')}` : null, r.driver].filter(Boolean).join(' · ')
     : r.memo ?? '';
@@ -486,8 +550,9 @@ function ShopLine({ row: r }: { row: ShopRow }) {
         {r.photo ? (
           <img src={r.photo} alt="" loading="lazy" className="h-full w-full object-cover" />
         ) : (
-          <div className="flex h-full w-full items-center justify-center text-slate-300">
-            <Car size={22} />
+          <div className="flex h-full w-full flex-col items-center justify-center gap-0.5 text-slate-300">
+            <Car size={18} />
+            <span className="text-[9px] font-semibold leading-none">{noPhotoWhy}</span>
           </div>
         )}
       </div>
@@ -514,12 +579,20 @@ function ShopLine({ row: r }: { row: ShopRow }) {
         </p>
         {sub && <p className="truncate text-[11px] text-slate-400">{sub}</p>}
         {/* 좁은 화면에는 칸이 안 들어간다 — 값만 제목 밑으로 내린다 */}
-        <p className="mt-0.5 text-[11px] text-slate-400 lg:hidden">
+        <p className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-400 lg:hidden">
+          {st && <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${st.tone}`}>{st.label}</span>}
           <span className="font-black text-indigo-600">{price}</span>
           {r.ownerName ? ` · ${r.ownerName}` : ''} · {shortDate(r.at)}
         </p>
       </div>
 
+      <span className="hidden w-20 shrink-0 text-center lg:block">
+        {st ? (
+          <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${st.tone}`}>{st.label}</span>
+        ) : (
+          <span className="text-[11px] text-slate-300">-</span>
+        )}
+      </span>
       <span className="hidden w-24 shrink-0 text-right text-sm font-black text-indigo-600 lg:block">{price}</span>
       <span className="hidden w-24 shrink-0 truncate text-right text-xs text-slate-500 lg:block">
         {r.ownerName ?? '-'}
