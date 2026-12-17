@@ -65,6 +65,12 @@ export interface LoginResult {
      */
     platformOperator: boolean;
     /**
+     * 차량 정보를 고칠 수 있는가 — 상사매물에서 단추를 띄울지 가른다.
+     *
+     * ⚠ 화면에서 가리는 건 안내지 자물쇠가 아니다. 서버가 같은 걸 다시 본다.
+     */
+    vehicleEditor: boolean;
+    /**
      * 소속 상사와 켜져 있는 모듈.
      *
      * 프론트가 이걸로 메뉴를 가른다 — 1번 상사는 22개를 다 쓰고, 신규 상사에게 주는 v1은
@@ -678,6 +684,7 @@ export class AuthService {
         provider: employee.provider,
         linked: true,
         platformOperator: employee.platformOperator,
+        vehicleEditor: employee.vehicleEditor,
         tenant: {
           id: tenant.id,
           code: tenant.code,
@@ -1105,6 +1112,7 @@ export class AuthService {
         provider: true,
         tenantId: true,
         platformOperator: true,
+        vehicleEditor: true,
         phones: { select: { number: true }, orderBy: { sortOrder: 'asc' } },
       },
     });

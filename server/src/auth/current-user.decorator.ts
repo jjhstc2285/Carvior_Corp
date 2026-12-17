@@ -25,6 +25,14 @@ export interface AuthUser {
    *   역할로 가리면 2번 상사 대표님이 3번 상사를 열 수 있다.
    */
   platformOperator: boolean;
+
+  /**
+   * 차량 정보를 고칠 수 있는 직원인가 — 대표님이 넘겨 준 권한.
+   *
+   * 대표·사무장은 이 값이 false 라도 할 수 있다. canEditVehicles() 가 직급을 먼저
+   * 보고, 이 표시는 그 밖의 직원에게 넘길 때만 쓴다.
+   */
+  vehicleEditor: boolean;
 }
 
 /** 컨트롤러에서 @CurrentUser() user: AuthUser 로 로그인한 직원을 받는다. */

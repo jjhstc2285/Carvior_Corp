@@ -1,7 +1,13 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, ParseBoolPipe, Patch, Post, Query } from '@nestjs/common';
 import { Role } from '@prisma/client';
 import { EmployeesService } from './employees.service';
-import { CreateEmployeeDto, SetPlatformOperatorDto, UpdateEmployeeDto, UpdateStatusDto } from './dto/employee.dto';
+import {
+  CreateEmployeeDto,
+  SetPlatformOperatorDto,
+  SetVehicleEditorDto,
+  UpdateEmployeeDto,
+  UpdateStatusDto,
+} from './dto/employee.dto';
 import { CurrentUser, type AuthUser } from '../auth/current-user.decorator';
 import { Roles } from '../auth/roles.decorator';
 
@@ -83,6 +89,23 @@ export class EmployeesController {
    * @Roles(Role.ADMIN) 이 붙어 있지만 그것만으로는 모자라서 서비스에서 한 번 더 본다.
    * 상사마다 대표님이 ADMIN 이라, 역할만 보면 남의 상사 대표님이 스스로를 세운다.
    */
+  /**
+   * 차량 수정 권한을 넘기거나 거둔다 — **대표·사무장만.**
+   *
+   * @Roles(Role.ADMIN) 만으로는 모자란다. 관리자가 넷보다 많은 상사가 있어서
+   * 역할로만 열면 의도보다 넓다. 서비스에서 직급을 한 번 더 본다 —
+   * 권한을 넘기는 일 자체가 권한이다.
+   */
+  @Roles(Role.ADMIN)
+  @Patch(':id/vehicle-editor')
+  setVehicleEditor(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Body() dto: SetVehicleEditorDto,
+  ) {
+    return this.employees.setVehicleEditor(user, id, dto.on);
+  }
+
   @Roles(Role.ADMIN)
   @Patch(':id/platform-operator')
   setPlatformOperator(@Param('id') id: string, @Body() dto: SetPlatformOperatorDto) {

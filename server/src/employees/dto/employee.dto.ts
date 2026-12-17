@@ -93,6 +93,12 @@ export class UpdateStatusDto {
 }
 
 /** 카비어 운영자로 세우거나 내린다. 켜고 끄는 값 하나뿐이다. */
+/** 차량 수정 권한을 넘기거나 거둔다. */
+export class SetVehicleEditorDto {
+  @IsBoolean()
+  on!: boolean;
+}
+
 export class SetPlatformOperatorDto {
   @IsBoolean()
   on!: boolean;

@@ -35,6 +35,14 @@ export interface Employee {
   hasLoginId?: boolean;
   /** 카비어 운영자인가 — 상사를 열고 닫고, 전 상사를 가로질러 본다 */
   platformOperator?: boolean;
+  /**
+   * 차량 정보를 고칠 수 있는가 — 대표님이 넘겨 준 권한.
+   *
+   * 대표·사무장은 이 표시가 없어도 할 수 있다(직급으로 먼저 본다). 표시는 그 밖의
+   * 직원에게 넘길 때만 쓴다. 목록에 띄우는 까닭: 누구에게 부탁하면 되는지는
+   * 전 직원이 알아야 한다.
+   */
+  vehicleEditor?: boolean;
 }
 
 /**

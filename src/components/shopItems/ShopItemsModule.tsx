@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle, Check, ChevronLeft, ChevronRight, MapPin, Pencil, RefreshCw, Search,
-  ShieldCheck, Truck, UserPlus, X,
+  AlertTriangle, Check, ChevronLeft, ChevronRight, Lock, MapPin, Pencil, RefreshCw,
+  Search, ShieldCheck, Truck, UserPlus, X,
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import type { Role, Vendor } from '../../types';
@@ -80,6 +80,13 @@ interface ShopItems {
   ok: boolean;
   /** 카비어 운영자인가 — 사업자등록번호를 적을 수 있는 사람 */
   canEdit: boolean;
+  /**
+   * 차량 정보를 고칠 수 있는가 — 보기 전용으로 열지 가른다.
+   *
+   * 서버가 셈해서 보낸다. 화면이 직급 글자를 다시 읽으면 두 곳에서 같은 규칙을 세게
+   * 되고, 한쪽만 고쳐지는 날 화면과 서버가 다른 말을 한다.
+   */
+  canEditVehicles?: boolean;
   reason?: string;
   bizNumber: string;
   /** 이 날짜 뒤의 건만 왔다 */
@@ -293,19 +300,25 @@ function isPast(r: ShopRow) {
 }
 
 export default function ShopItemsModule({ role }: { role: Role }) {
-  /*
-    매물을 바꾸는 단추는 대표님·사무장님에게만 보인다.
-
-    보는 것과 바꾸는 것은 다르다 — 판매완료·매물 올리기는 carvior.store 에 게시된
-    실제 매물을 건드린다. 서버도 같은 기준으로 다시 본다(화면에서 단추만 숨기는
-    것은 막은 게 아니다).
-  */
-  const canAct = role === 'ADMIN';
   const { state } = useStore();
   const { lots } = useParkingLayout();
   const [data, setData] = useState<ShopItems | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  /*
+    바꾸는 단추를 띄울까 — 대표님·사무장님, 그리고 **권한을 넘겨받은 직원**.
+
+    보는 것과 바꾸는 것은 다르다 — 판매완료·출품은 carvior.store 에 게시된 실제
+    매물을 건드리고, 평가사를 부르면 진단비가 상사 청구에 올라간다.
+
+    ⚠ 역할(ADMIN)로 가리지 않는다. 차 담당 직원 한 분께 넘기려고 ADMIN 을 달면
+      급여·정산 장부까지 통째로 열린다. 그래서 따로 둔 권한이다.
+
+    값은 서버가 셈해서 보내 준다. 아직 안 받았으면(첫 그림) 역할로 임시로 센다 —
+    대표님 화면에서 단추가 한 번 깜빡 사라지는 것을 막으려는 것뿐이고, 실제로 막는
+    것은 늘 서버다.
+  */
+  const canAct = data?.canEditVehicles ?? role === 'ADMIN';
   const [kind, setKind] = useState<KindFilter>('all');
   const [owner, setOwner] = useState('all');
   const [q, setQ] = useState('');
@@ -328,6 +341,8 @@ export default function ShopItemsModule({ role }: { role: Role }) {
   const [listing, setListing] = useState<{ row: ShopRow; price: string; contact: string; year: string } | null>(null);
   /** 평가사를 부르는 중인 차 — 창에 미리 채워 넣을 값 */
   const [inspecting, setInspecting] = useState<InspectionOrderSeed | null>(null);
+  /** 눌러서 들여다보는 중인 차 — 권한이 없으면 보기 전용으로 열린다 */
+  const [detail, setDetail] = useState<ShopRow | null>(null);
   /** 어디 보냈는지 찍는 중인 차와 적고 있는 값 */
   const [stamping, setStamping] = useState<{
     row: ShopRow; place: string; vendorName: string; on: string; memo: string;
@@ -425,6 +440,17 @@ export default function ShopItemsModule({ role }: { role: Role }) {
     } finally {
       setActing(null);
     }
+  };
+
+  /** 주차 창을 연다 — 첫 주차장·첫 구역·첫 칸을 미리 골라 둔다. */
+  const openPark = (row: ShopRow) => {
+    const first = lots[0];
+    setParkingFor({
+      row,
+      lot: first?.lot ?? '',
+      zone: first?.zones[0] ?? '',
+      slot: first ? (slotsOf(first)[0] ?? '') : '',
+    });
   };
 
   /**
@@ -828,15 +854,8 @@ export default function ShopItemsModule({ role }: { role: Role }) {
                   busy={acting === `${r.kind}-${r.id}`}
                   onSold={() => void toggleSold(r)}
                   onList={() => setListing({ row: r, price: '', contact: r.ownerPhone ?? '', year: r.year ?? '' })}
-                  onPark={() => {
-                    const first = lots[0];
-                    setParkingFor({
-                      row: r,
-                      lot: first?.lot ?? '',
-                      zone: first?.zones[0] ?? '',
-                      slot: first ? (slotsOf(first)[0] ?? '') : '',
-                    });
-                  }}
+                  onPark={() => openPark(r)}
+                  onOpen={() => setDetail(r)}
                   onStamp={() => setStamping({
                     row: r,
                     place: r.work?.place ?? 'DENT',
@@ -1023,6 +1042,179 @@ export default function ShopItemsModule({ role }: { role: Role }) {
                 {acting ? '세우는 중…' : '여기 세우기'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/*
+        차 한 대 — 눌러서 연다.
+
+        권한이 있으면 여기서 다 한다(판매완료·출품·평가사·자리). 없으면 **보기
+        전용**으로 열린다 — 단추를 감추는 게 아니라 "권한이 없다"고 적는다. 감추기만
+        하면 왜 안 되는지 모르고, 모르면 대표님께 같은 걸 열 번 물어보게 된다.
+
+        줄에 단추를 그대로 둔 까닭: 권한 있는 분이 스무 대를 훑으며 찍는 일이 있는데,
+        그때마다 창을 열었다 닫으면 그게 더 느리다. 창은 한 대를 들여다보는 자리다.
+      */}
+      {detail && (
+        <div
+          className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-slate-900/40 px-4 py-8"
+          onClick={() => setDetail(null)}
+        >
+          <div className="w-full max-w-lg rounded-2xl bg-white p-5 shadow-xl" onClick={e => e.stopPropagation()}>
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-base font-bold text-slate-900">
+                  {detail.carNumber ?? <span className="text-slate-300">번호 미정</span>}
+                </p>
+                <p className="mt-0.5 truncate text-xs text-slate-500">{detail.title ?? '차명 미정'}</p>
+              </div>
+              <button
+                onClick={() => setDetail(null)}
+                className="rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {!canAct && (
+              <p className="mt-3 flex items-start gap-1.5 rounded-xl bg-slate-50 px-3 py-2 text-[11px] font-medium text-slate-500">
+                <Lock size={13} className="mt-px shrink-0" />
+                보기 전용입니다. 고치시려면 대표님이나 사무장님께 <b>차량 수정 권한</b>을
+                요청해 주세요 — 직원 설정에서 한 번에 넘기실 수 있습니다.
+              </p>
+            )}
+
+            <div className="mt-3 flex gap-3">
+              {detail.photo ? (
+                <img
+                  src={detail.photo}
+                  alt=""
+                  loading="lazy"
+                  className="h-[72px] w-[104px] shrink-0 rounded-lg object-cover ring-1 ring-slate-200"
+                />
+              ) : (
+                <div className="flex h-[72px] w-[104px] shrink-0 items-center justify-center rounded-lg bg-slate-50 text-[10px] text-slate-300 ring-1 ring-slate-200">
+                  사진 없음
+                </div>
+              )}
+              <dl className="grid min-w-0 flex-1 grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
+                {([
+                  ['연식', detail.year ?? '-'],
+                  ['주행', detail.mileage != null ? `${detail.mileage.toLocaleString()} km` : '-'],
+                  ['연료', detail.fuel ?? '-'],
+                  ['색상', detail.color ?? '-'],
+                  ['가격', manWon(detail.price)],
+                  ['담당자', detail.ownerName ?? '-'],
+                ] as [string, string][]).map(([k, v]) => (
+                  <div key={k} className="flex justify-between gap-2">
+                    <dt className="text-slate-400">{k}</dt>
+                    <dd className="truncate font-semibold text-slate-700">{v}</dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
+
+            {/* 지금 어떤 상태인가 — 줄에서 보던 것을 한자리에 */}
+            <div className="mt-3 space-y-1.5 rounded-xl bg-slate-50 px-3 py-2.5 text-[11px]">
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-400">상태</span>
+                <span className="font-semibold text-slate-700">{statusOf(detail)?.label ?? '-'}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-400">상품화</span>
+                <span className="font-semibold text-slate-700">
+                  {detail.prep
+                    ? `${detail.prep.done}/${detail.prep.total} · ${detail.prep.next ?? '끝'} · ${detail.prep.days}일째`
+                    : '기록 없음'}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-400">주차위치</span>
+                <span className="font-semibold text-slate-700">{detail.parking?.where ?? '주차장에 없음'}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-400">지금 자리</span>
+                <span className="font-semibold text-slate-700">
+                  {detail.work
+                    ? [detail.work.placeLabel, detail.work.vendorName || null,
+                       detail.work.awayDays != null ? `${detail.work.awayDays}일째` : null]
+                        .filter(Boolean).join(' · ')
+                    : '안 찍음'}
+                </span>
+              </div>
+              {detail.memo && (
+                <div className="flex justify-between gap-2">
+                  <span className="shrink-0 text-slate-400">메모</span>
+                  <span className="text-right font-medium text-slate-600">{detail.memo}</span>
+                </div>
+              )}
+            </div>
+
+            {canAct ? (
+              <div className="mt-3 grid grid-cols-2 gap-1.5">
+                <button
+                  onClick={() => { const r = detail; setDetail(null); setStamping({
+                    row: r, place: r.work?.place ?? 'DENT',
+                    vendorName: r.work?.vendorName ?? '', on: todayStr(), memo: r.work?.memo ?? '',
+                  }); }}
+                  disabled={!detail.carNumber}
+                  className="flex items-center justify-center gap-1 rounded-xl bg-slate-100 px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-200 disabled:opacity-40"
+                >
+                  <Truck size={13} /> 어디 있는지 찍기
+                </button>
+
+                <button
+                  onClick={() => { const r = detail; setDetail(null); openPark(r); }}
+                  disabled={!detail.carNumber || !!detail.parking}
+                  title={detail.parking ? '이미 주차장에 있습니다' : undefined}
+                  className="flex items-center justify-center gap-1 rounded-xl bg-slate-100 px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-200 disabled:opacity-40"
+                >
+                  <MapPin size={13} /> 주차장에 세우기
+                </button>
+
+                {canInspect(detail) && (
+                  <button
+                    onClick={() => { const r = detail; setDetail(null); setInspecting({
+                      carNumber: r.carNumber, carModel: r.title,
+                      carOwner: r.ownerName, customerContact: r.ownerPhone,
+                    }); }}
+                    className="flex items-center justify-center gap-1 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-bold text-white hover:bg-indigo-500"
+                  >
+                    <Search size={13} /> 평가사 부르기
+                  </button>
+                )}
+
+                {detail.kind === 'booking' && detail.status === 'COMPLETED' && detail.saleStatus !== 'LISTED' && (
+                  <button
+                    onClick={() => { const r = detail; setDetail(null); setListing({
+                      row: r, price: '', contact: r.ownerPhone ?? '', year: r.year ?? '',
+                    }); }}
+                    className="flex items-center justify-center gap-1 rounded-xl bg-violet-600 px-3 py-2 text-xs font-bold text-white hover:bg-violet-500"
+                  >
+                    스마트옥션 출품
+                  </button>
+                )}
+
+                {detail.kind === 'item' && (detail.status === 'active' || detail.status === 'pending' || detail.status === 'sold') && (
+                  <button
+                    onClick={() => { const r = detail; setDetail(null); void toggleSold(r); }}
+                    className="flex items-center justify-center gap-1 rounded-xl bg-slate-700 px-3 py-2 text-xs font-bold text-white hover:bg-slate-600"
+                  >
+                    {detail.status === 'sold' ? '판매완료 되돌리기' : '판매완료'}
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="mt-3 flex justify-end">
+                <button
+                  onClick={() => setDetail(null)}
+                  className="rounded-xl bg-slate-100 px-4 py-2 text-xs font-bold text-slate-500 hover:bg-slate-200"
+                >
+                  닫기
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1255,6 +1447,7 @@ function ShopLine({
   onPark,
   onInspect,
   onStamp,
+  onOpen,
   onParkingStatus,
 }: {
   row: ShopRow;
@@ -1265,6 +1458,7 @@ function ShopLine({
   onPark: () => void;
   onInspect: () => void;
   onStamp: () => void;
+  onOpen: () => void;
   onParkingStatus: (status: string) => void;
 }) {
   const st = statusOf(r);
@@ -1283,7 +1477,16 @@ function ShopLine({
   const td = 'px-2 py-1.5 align-middle';
 
   return (
-    <tr className="border-b border-slate-100 last:border-b-0 hover:bg-slate-50/70">
+    /*
+      줄을 누르면 그 차를 들여다본다.
+
+      칸 안의 단추(주차 상태 고르기·자리 찍기 같은 것)는 제 일을 해야 하므로 그 자리에서
+      멈춘다 — 안 그러면 상태를 바꾸려다 창까지 같이 열린다.
+    */
+    <tr
+      onClick={onOpen}
+      className="cursor-pointer border-b border-slate-100 last:border-b-0 hover:bg-slate-50/70"
+    >
       {/* 매물인지 검차인지는 왼쪽 색 띠로 — 칸을 하나 더 쓰지 않는다 */}
       <td className={`${td} border-l-[3px] ${r.kind === 'item' ? 'border-l-indigo-500' : r.kind === 'booking' ? 'border-l-emerald-500' : 'border-l-amber-400'}`}>
         <span className="whitespace-nowrap text-xs font-bold text-slate-900">
@@ -1311,7 +1514,7 @@ function ShopLine({
       </td>
 
       {/* 관리 — 자리에 세우거나, 세워 둔 차의 상태를 바꾼다 */}
-      <td className={`${td} whitespace-nowrap`}>
+      <td className={`${td} whitespace-nowrap`} onClick={e => e.stopPropagation()}>
         {!canAct ? (
           <span className="text-[11px] text-slate-400">{r.parking?.status ?? '-'}</span>
         ) : r.parking ? (
@@ -1411,11 +1614,15 @@ function ShopLine({
       {/*
         지금 자리 — 판금집에 가 있는지, 공업사인지, 돌아왔는지.
 
-        바꾸는 단추 중 이것만 전 직원에게 연다. 차를 싣고 가는 사람과 적는 사람이
-        다르면 적는 일이 하루 미뤄지고, 미뤄진 동안은 아무도 그 차를 못 찾는다.
+        차를 싣고 가는 사람과 적는 사람이 다르면 적는 일이 하루 미뤄지고, 미뤄진
+        동안은 아무도 그 차를 못 찾는다. 그래서 대표님이 그분께 **차량 수정 권한**을
+        넘기실 수 있게 해 뒀다 — 전 직원에게 열어 두는 것과는 다르다.
+
+        권한이 없으면 글자만 보인다. 찍으려면 줄을 눌러 창을 열어야 하는데, 거기에
+        "권한이 없습니다"가 적혀 있다 — 단추만 감추면 왜 안 되는지 알 길이 없다.
       */}
-      <td className={`${td} whitespace-nowrap`}>
-        {r.carNumber ? (
+      <td className={`${td} whitespace-nowrap`} onClick={e => e.stopPropagation()}>
+        {r.carNumber && canAct ? (
           <button
             onClick={onStamp}
             title="지금 어디 있는지 찍기"
@@ -1442,6 +1649,12 @@ function ShopLine({
               </span>
             )}
           </button>
+        ) : r.work ? (
+          <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+            WORK_PLACE_TONE[r.work.place] ?? 'bg-slate-100 text-slate-500'
+          }`}>
+            {r.work.placeLabel}
+          </span>
         ) : (
           <span className="text-[11px] text-slate-300">-</span>
         )}
@@ -1471,7 +1684,7 @@ function ShopLine({
         일이라 상사에서 누를 자리가 아니다.
       */}
       {canAct && (
-        <td className={`${td} whitespace-nowrap text-right`}>
+        <td className={`${td} whitespace-nowrap text-right`} onClick={e => e.stopPropagation()}>
           {r.kind === 'item' && (r.status === 'active' || r.status === 'pending' || r.status === 'sold') && (
             <button
               onClick={onSold}

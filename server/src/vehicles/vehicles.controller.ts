@@ -51,8 +51,8 @@ export class VehiclesController {
     ⚠ /:id 보다 위에 둔다 — 아래로 내리면 'work-stage' 가 차량 id 로 잡힌다.
       expenses 를 위에 둔 것과 같은 까닭이다.
 
-    적는 것은 전 직원에게 연다. 판금집에 차를 싣고 가는 사람과 그걸 적을 수 있는
-    사람이 다르면, 적는 일이 하루 미뤄지고 미뤄진 동안은 아무도 그 차를 못 찾는다.
+    적는 것은 차량 수정 권한이 있는 사람만 — 대표·사무장, 그리고 대표님이 권한을
+    넘겨 주신 직원. 차를 싣고 가는 분께 넘기시면 그 자리에서 적을 수 있다.
   */
   @Get('work-stage')
   findWorkStages() {
@@ -61,7 +61,7 @@ export class VehiclesController {
 
   @Post('work-stage')
   setWorkStage(@CurrentUser() user: AuthUser, @Body() dto: SetWorkStageDto) {
-    return this.vehicles.setWorkStage(user.id, dto);
+    return this.vehicles.setWorkStage(user, dto);
   }
 
   @Get('expenses')

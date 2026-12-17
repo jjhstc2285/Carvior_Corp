@@ -37,6 +37,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         active: true,
         tenantId: true,
         platformOperator: true,
+        vehicleEditor: true,
       },
     });
 
@@ -63,6 +64,8 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       tenantId: employee.tenantId,
       // 운영자 표시를 내린 사람이 들고 있던 토큰으로 계속 남의 상사를 보면 안 된다
       platformOperator: employee.platformOperator,
+      // 권한을 거둬들인 사람이 들고 있던 토큰으로 계속 고치면 안 된다 — DB 에서 읽는다
+      vehicleEditor: employee.vehicleEditor,
     };
   }
 }

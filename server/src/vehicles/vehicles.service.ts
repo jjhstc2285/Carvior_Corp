@@ -11,6 +11,7 @@ import { ConsultationKind, ConsultationStatus, Prisma, VehicleExpenseKind } from
 import { PrismaService } from "../prisma/prisma.service";
 import { TelegramService } from "../telegram/telegram.module";
 import { SalePriceService } from '../sale-price/sale-price.service';
+import { assertVehicleEditor } from '../auth/vehicle-editor';
 import {
   formatDateOnly,
   formatDateOnlyOrNull,
@@ -770,7 +771,16 @@ export class VehiclesService {
    * 우리 마당으로 되돌리면 업체 이름과 내보낸 날을 비운다. 안 비우면 "우리 마당에
    * 있는데 대산에 12월 3일 보냄" 같은 줄이 남아서, 읽는 사람이 어느 쪽을 믿어야 할지 모른다.
    */
-  async setWorkStage(employeeId: string, dto: SetWorkStageDto) {
+  async setWorkStage(actor: AuthUser, dto: SetWorkStageDto) {
+    /*
+      권한을 본다.
+
+      처음에는 전 직원에게 열어 뒀다 — 차를 싣고 가는 사람과 적는 사람이 다르면
+      적는 일이 하루 미뤄지기 때문이다. 그 걱정은 그대로지만, 답이 "전부 열기" 는
+      아니다. 대표님이 그 직원에게 권한을 넘기시면 된다(vehicleEditor).
+    */
+    assertVehicleEditor(actor);
+    const employeeId = actor.id;
     const plate = normalizePlate(dto.vehicleNumber);
     if (!plate) throw new BadRequestException('차량번호를 적어 주세요.');
 

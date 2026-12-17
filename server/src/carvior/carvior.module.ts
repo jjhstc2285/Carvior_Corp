@@ -30,6 +30,7 @@ import { StorageService } from '../storage/storage.service';
 import { TenantClientRegistry } from '../tenants/tenant-client.registry';
 import { currentTenantId, isPlatformOperator, runForTenant } from '../tenants/tenant-context';
 import { decryptSecret } from '../common/secret.util';
+import { assertVehicleEditor, canEditVehicles as canEditVehiclesFor } from '../auth/vehicle-editor';
 import { RealtimeModule } from '../realtime/realtime.module';
 import { InternalIntakeController } from './intake.controller';
 // 단계 이름·목표 날수는 상품화 일정이 쥐고 있는 것을 그대로 쓴다. 여기 베껴 적으면
@@ -419,6 +420,13 @@ export type CarviorShopItems = {
   ok: boolean;
   /** 이 사람이 사업자등록번호를 적을 수 있는가 — 화면이 입력칸을 띄울지 가른다. */
   canEdit: boolean;
+  /**
+   * 차량 정보를 고칠 수 있는가 — 화면이 보기 전용으로 열지 가른다.
+   *
+   * 화면이 직급 글자를 다시 읽지 않게 서버가 셈해서 보낸다. 두 곳에서 같은 규칙을
+   * 세면 한쪽만 고쳐지는 날이 오고, 그날 화면과 서버가 다른 말을 한다.
+   */
+  canEditVehicles?: boolean;
   /** 왜 비었는지 — 화면이 안내 문구를 고르는 데 쓴다 */
   reason?: 'no-lookup-key' | 'no-tenant' | 'no-biz-number' | 'refused' | 'unreachable';
   bizNumber: string;
@@ -815,18 +823,21 @@ export class CarviorService {
    * ⚠ 사업자등록번호는 반드시 우리 테넌트 칸에서 읽는다. 브라우저가 보낸 값을 그대로
    *   넘기면 아무 번호나 적어 넣고 남의 상사 매물을 통째로 볼 수 있다.
    */
-  async shopItems(limit = 300, since?: string, until?: string): Promise<CarviorShopItems> {
+  async shopItems(user: AuthUser | undefined, limit = 300, since?: string, until?: string): Promise<CarviorShopItems> {
     // 번호를 적을 수 있는 사람인지는 결과와 상관없이 늘 내려 준다 — 안 그러면
     // 번호가 없을 때(바로 그때 적어야 하는데) 입력칸이 안 뜬다.
     const canEdit = isPlatformOperator();
+    // 고칠 수 있는지도 결과와 상관없이 늘 내려 준다 — 목록이 비어도 화면은 "보기
+    // 전용입니다" 를 적어야 한다. 안 그러면 왜 단추가 없는지 알 길이 없다.
+    const canEditVehicles = canEditVehiclesFor(user);
 
     if (!this.lookupKey) {
-      return { ok: false, canEdit, reason: 'no-lookup-key', bizNumber: '', members: [], rows: [] };
+      return { ok: false, canEdit, canEditVehicles, reason: 'no-lookup-key', bizNumber: '', members: [], rows: [] };
     }
 
     const tenantId = currentTenantId();
     if (tenantId == null) {
-      return { ok: false, canEdit, reason: 'no-tenant', bizNumber: '', members: [], rows: [] };
+      return { ok: false, canEdit, canEditVehicles, reason: 'no-tenant', bizNumber: '', members: [], rows: [] };
     }
 
     const tenant = await this.control.tenant.findUnique({
@@ -838,7 +849,7 @@ export class CarviorService {
     // 번호를 아직 안 적은 상사다. 빈 값으로 물어보면 저쪽이 빈 결과를 주지만,
     // 화면에서 "왜 비었는지"를 말해 주려면 여기서 갈라야 한다.
     if (bizNumber.length < 10) {
-      return { ok: false, canEdit, reason: 'no-biz-number', bizNumber: '', members: [], rows: [] };
+      return { ok: false, canEdit, canEditVehicles, reason: 'no-biz-number', bizNumber: '', members: [], rows: [] };
     }
 
     const params = new URLSearchParams({ bizNumber, limit: String(limit) });
@@ -852,16 +863,16 @@ export class CarviorService {
       });
       if (!res.ok) {
         this.logger.warn(`carvior 상사매물 조회가 거절됐습니다(${res.status}).`);
-        return { ok: false, canEdit, reason: 'refused', bizNumber, members: [], rows: [] };
+        return { ok: false, canEdit, canEditVehicles, reason: 'refused', bizNumber, members: [], rows: [] };
       }
       const body = (await res.json()) as Omit<CarviorShopItems, 'ok' | 'canEdit' | 'reason'>;
       const rows = await this.withStages(
         await this.withParking(await this.withOurVehicles(body.rows ?? [], body.since, body.until)),
       );
-      return { ok: true, canEdit, bizNumber, since: body.since, until: body.until, members: body.members ?? [], rows };
+      return { ok: true, canEdit, canEditVehicles, bizNumber, since: body.since, until: body.until, members: body.members ?? [], rows };
     } catch (e) {
       this.logger.warn(`carvior 에 상사매물을 묻지 못했습니다: ${(e as Error).message}`);
-      return { ok: false, canEdit, reason: 'unreachable', bizNumber, members: [], rows: [] };
+      return { ok: false, canEdit, canEditVehicles, reason: 'unreachable', bizNumber, members: [], rows: [] };
     }
   }
 
@@ -1828,11 +1839,12 @@ export class CarviorController {
    */
   @Get('shop-items')
   shopItems(
+    @CurrentUser() user: AuthUser,
     @Query('limit') limit?: string,
     @Query('since') since?: string,
     @Query('until') until?: string,
   ) {
-    return this.carvior.shopItems(Math.min(Math.max(Number(limit) || 300, 1), 1000), since, until);
+    return this.carvior.shopItems(user, Math.min(Math.max(Number(limit) || 300, 1), 1000), since, until);
   }
 
   /**
@@ -1849,14 +1861,18 @@ export class CarviorController {
   }
 
   /**
-   * 판매완료 표시·되돌리기 — 관리자(대표님·사무장님)만.
+   * 판매완료 표시·되돌리기 — 차량 수정 권한이 있는 사람만.
    *
    * 전 직원에게 열지 않은 까닭: 카비어에 게시된 실제 매물이 바뀐다. 잘못 눌러도
    * 되돌릴 수는 있지만, 그 사이 전체매물에서 그 차가 내려간다.
+   *
+   * 역할(Role.ADMIN)이 아니라 권한으로 보는 까닭: 대표님이 차 담당 직원에게 넘기실
+   * 수 있어야 하는데, 역할로 가리면 그 직원에게 ADMIN 을 달아야 하고 그러면 급여·
+   * 정산 장부까지 통째로 열린다.
    */
-  @Roles(Role.ADMIN)
   @Patch('shop-items/:id/sold')
-  markSold(@Param('id') id: string, @Body() body: { sold?: boolean }) {
+  markSold(@CurrentUser() user: AuthUser, @Param('id') id: string, @Body() body: { sold?: boolean }) {
+    assertVehicleEditor(user);
     const itemId = Number(id);
     if (!Number.isInteger(itemId) || itemId <= 0) {
       throw new BadRequestException('매물을 찾을 수 없습니다.');
@@ -1864,12 +1880,13 @@ export class CarviorController {
     return this.carvior.markSold(itemId, body?.sold !== false);
   }
 
-  /** 검차 끝난 차를 매물로 올린다 — 관리자만. 올린 뒤 카비어 검토를 거친다. */
-  @Roles(Role.ADMIN)
+  /** 검차 끝난 차를 스마트옥션에 올린다 — 차량 수정 권한이 있는 사람만. */
   @Post('shop-items/from-booking')
   listFromBooking(
+    @CurrentUser() user: AuthUser,
     @Body() body: { bookingId?: number; priceManWon?: number; contact?: string; year?: number; mileage?: number },
   ) {
+    assertVehicleEditor(user);
     const bookingId = Number(body?.bookingId);
     if (!Number.isInteger(bookingId) || bookingId <= 0) {
       throw new BadRequestException('검차 건을 찾을 수 없습니다.');

@@ -2,6 +2,8 @@ import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundEx
 import { Role } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import { makeTempPassword } from '../auth/temp-password';
+import { assertVehicleEditorGranter } from '../auth/vehicle-editor';
+import type { AuthUser } from '../auth/current-user.decorator';
 import { ControlPrismaService } from '../prisma/control-prisma.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
@@ -75,6 +77,8 @@ export class EmployeesService {
     loginId: true,
     // 카비어 운영자인가 — 누가 남의 상사를 볼 수 있는지는 상사 사람들도 봐야 한다
     platformOperator: true,
+    // 차량 정보를 고칠 수 있는가 — 누구에게 물어보면 되는지 전 직원이 알아야 한다
+    vehicleEditor: true,
   };
 
   private toView(row: {
@@ -91,6 +95,7 @@ export class EmployeesService {
     phones: { number: string }[];
     loginId: string | null;
     platformOperator: boolean;
+    vehicleEditor: boolean;
   }): EmployeeView {
     const { loginId, ...rest } = row;
     return {
@@ -99,6 +104,30 @@ export class EmployeesService {
       phones: row.phones.map((p) => p.number),
       hasLoginId: Boolean(loginId),
     };
+  }
+
+  /**
+   * 차량 수정 권한을 넘기거나 거둔다 — **대표·사무장만.**
+   *
+   * ⚠ Role.ADMIN 으로 열지 않는다. 관리자가 넷보다 많은 상사가 있어서, 역할로만 보면
+   *   의도보다 넓다 — 권한을 넘기는 일 자체가 권한이라 직급으로 좁힌다.
+   *
+   * 대표·사무장은 이 표시가 없어도 할 수 있으므로(canEditVehicles 가 직급을 먼저
+   * 본다) 그분들에게는 표시를 달 이유가 없다. 달아도 해롭지는 않아서 막지는 않는다 —
+   * 막으면 "왜 안 켜지지" 를 물어보셔야 하고, 켜도 바뀌는 게 없다.
+   */
+  async setVehicleEditor(actor: AuthUser, id: string, on: boolean): Promise<EmployeeView> {
+    assertVehicleEditorGranter(actor);
+    await this.assertExists(id);
+
+    const row = await this.prisma.employee.update({
+      where: { id },
+      data: { vehicleEditor: on },
+      select: this.select,
+    });
+    await this.invalidate();
+    this.logger.log(`${row.name} 님의 차량 수정 권한을 ${on ? '넘겼' : '거뒀'}습니다(${actor.name}).`);
+    return this.toView(row);
   }
 
   /**

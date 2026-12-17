@@ -22,6 +22,13 @@ export default function EmployeeSettings() {
   /* 카비어 운영자만 남을 운영자로 세울 수 있다 — 서버도 같은 걸 다시 본다 */
   const { user } = useAuth();
   const isOperator = user?.platformOperator === true;
+  /*
+    권한을 넘길 수 있는 사람 — 대표·사무장만(서버도 같은 걸 다시 본다).
+
+    관리자 전원으로 열지 않은 까닭: 관리자가 넷보다 많은 상사가 있어서 의도보다 넓다.
+    권한을 넘기는 일 자체가 권한이다.
+  */
+  const canGrant = ['대표', '사무장'].some(p => user?.position?.includes(p));
   const [rows, setRows] = useState<Employee[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -150,6 +157,36 @@ export default function EmployeeSettings() {
     setBusyId(employee.id);
     try {
       await api(`/employees/${employee.id}/platform-operator`, { method: 'PATCH', body: { on } });
+      await refresh();
+      await load();
+    } catch (e) {
+      void alertError('바꾸지 못했습니다', e instanceof ApiError ? e.message : '');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  /**
+   * 차량 수정 권한을 넘기거나 거둔다.
+   *
+   * 켤 때 한 번 더 묻는다 — 그 순간부터 그 사람은 carvior.store 에 게시된 실제
+   * 매물을 내리고, 진단비가 나가는 평가사를 부를 수 있다.
+   *
+   * 직급이 대표·사무장인 분께는 단추를 안 띄운다. 켜도 바뀌는 게 없는데(직급으로
+   * 먼저 통과한다) 켜 두면 "이 사람만 권한이 있구나" 로 잘못 읽힌다.
+   */
+  const toggleVehicleEditor = async (employee: Employee) => {
+    const on = !employee.vehicleEditor;
+    if (on) {
+      const ok = await askYesNo(
+        `${employee.name}님께 차량 수정 권한을 넘길까요?`,
+        '상사매물에서 판매완료를 찍고, 스마트옥션에 올리고, 평가사를 부르고, 차가 어디 가 있는지 적을 수 있게 됩니다. 진단비는 상사 청구에 올라갑니다.',
+      );
+      if (!ok) return;
+    }
+    setBusyId(employee.id);
+    try {
+      await api(`/employees/${employee.id}/vehicle-editor`, { method: 'PATCH', body: { on } });
       await refresh();
       await load();
     } catch (e) {
@@ -323,6 +360,7 @@ export default function EmployeeSettings() {
                   <th className="px-3 py-2 font-medium">팀</th>
                   <th className="px-3 py-2 font-medium">알선 타이틀</th>
                   <th className="px-3 py-2 font-medium">권한</th>
+                  <th className="px-3 py-2 font-medium">차량 수정</th>
                   <th className="px-3 py-2 text-right font-medium">관리</th>
                 </tr>
               </thead>
@@ -435,6 +473,42 @@ export default function EmployeeSettings() {
                         e.platformOperator && (
                           <span className="ml-1 rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-600">
                             카비어
+                          </span>
+                        )
+                      )}
+                    </td>
+                    <td className="px-3 py-2 text-xs">
+                      {/*
+                        차량 수정 권한.
+
+                        대표·사무장님은 직급으로 이미 통과하니 단추 대신 글자만 둔다 —
+                        켜도 바뀌는 게 없는데 켜 두면 "이분만 권한이 있구나"로 읽힌다.
+                      */}
+                      {['대표', '사무장'].some(p => e.position?.includes(p)) ? (
+                        <span className="rounded-md bg-slate-50 px-1.5 py-0.5 text-[10px] font-bold text-slate-400" title="직급으로 이미 할 수 있습니다">
+                          직급
+                        </span>
+                      ) : canGrant ? (
+                        <button
+                          onClick={() => void toggleVehicleEditor(e)}
+                          disabled={busyId === e.id}
+                          title={
+                            e.vehicleEditor
+                              ? '차량 수정 권한을 거둡니다 — 상사매물이 보기 전용이 됩니다'
+                              : '차량 수정 권한을 넘깁니다 — 판매완료·출품·평가사 부르기를 할 수 있게 됩니다'
+                          }
+                          className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold disabled:opacity-50 ${
+                            e.vehicleEditor
+                              ? 'bg-emerald-600 text-white hover:bg-emerald-500'
+                              : 'bg-slate-100 text-slate-400 hover:bg-slate-200'
+                          }`}
+                        >
+                          차량
+                        </button>
+                      ) : (
+                        e.vehicleEditor && (
+                          <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-600">
+                            차량
                           </span>
                         )
                       )}
