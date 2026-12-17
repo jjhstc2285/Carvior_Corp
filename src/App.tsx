@@ -72,7 +72,7 @@ function ModuleContent({ module, role }: { module: ModuleKey; role: Role }) {
   if (module === 'approval') return <ApprovalModule role={role} />;
   if (module === 'vehicle') return <VehicleModule />;
   if (module === 'inspection') return <InspectionModule role={role} />;
-  if (module === 'shopItems') return <ShopItemsModule />;
+  if (module === 'shopItems') return <ShopItemsModule role={role} />;
   if (module === 'chat') return <ChatModule role={role} />;
   if (module === 'cleaning') return <CleaningModule role={role} />;
   if (module === 'purchaseIntake') return <PurchaseIntakeModule />;

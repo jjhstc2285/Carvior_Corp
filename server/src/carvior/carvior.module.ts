@@ -946,6 +946,65 @@ export class CarviorService {
     return body;
   }
 
+  /**
+   * 카비어 상사매물 쪽에 무언가를 **바꾸라고** 보내는 한 길.
+   *
+   * 사업자등록번호는 여기서 붙인다. 화면이 보낸 값을 그대로 실어 보내면 아무 번호나
+   * 적어 넣고 남의 상사 매물을 바꿀 수 있다 — 그 번호는 이 서버가 자기 테넌트에서
+   * 읽은 값이어야 한다.
+   */
+  private async writeToShop(
+    path: string,
+    method: 'PATCH' | 'POST',
+    payload: Record<string, unknown>,
+  ): Promise<unknown> {
+    if (!this.lookupKey) {
+      throw new ServiceUnavailableException('카비어 연동이 아직 열려 있지 않습니다.');
+    }
+    const biz = await this.myBizNumber();
+    if (biz.length < 10) {
+      throw new BadRequestException(
+        '이 상사에 사업자등록번호가 없습니다. 상사매물 화면에서 먼저 등록해 주세요.',
+      );
+    }
+
+    const res = await fetch(`${this.baseUrl}/api/v1/internal/biz/${path}`, {
+      method,
+      headers: { 'Content-Type': 'application/json', 'x-internal-key': this.lookupKey },
+      body: JSON.stringify({ ...payload, bizNumber: biz }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    const body = (await res.json().catch(() => null)) as { message?: string } | null;
+    if (!res.ok) throw new BadRequestException(body?.message ?? '처리하지 못했습니다.');
+    return body;
+  }
+
+  /**
+   * 판매완료 표시 — 되돌릴 수 있다.
+   *
+   * 차를 팔고 나서 카비어 담당자에게 연락할 일을 없애는 자리다. 되돌리기를 같이 두는
+   * 까닭은, 잘못 누른 줄을 상사에서 바로 되돌릴 수 없으면 또 연락해야 하기 때문이다.
+   */
+  async markSold(itemId: number, sold: boolean): Promise<unknown> {
+    return this.writeToShop(`shop-items/${itemId}/sold`, 'PATCH', { sold });
+  }
+
+  /**
+   * 검차 끝난 차를 매물로 올린다.
+   *
+   * 올린 매물은 바로 게시되지 않고 카비어 검토를 거친다 — 상사매물에서는 "검토중"
+   * 으로 보인다. 누르는 순간 전체매물에 올라가면 되돌릴 방법이 없다.
+   */
+  async listFromBooking(input: {
+    bookingId: number;
+    priceManWon: number;
+    contact: string;
+    year?: number;
+    mileage?: number;
+  }): Promise<unknown> {
+    return this.writeToShop('shop-items/from-booking', 'POST', { ...input });
+  }
+
   async findInspections(limit = 100): Promise<CarviorInspection[]> {
     const c = await this.creds();
     const res = await this.get(
@@ -1386,6 +1445,49 @@ export class CarviorController {
   @Patch('shop-biz-number')
   setShopBizNumber(@Body() body: { bizNumber?: string }) {
     return this.carvior.setShopBizNumber(body?.bizNumber ?? '');
+  }
+
+  /**
+   * 판매완료 표시·되돌리기 — 관리자(대표님·사무장님)만.
+   *
+   * 전 직원에게 열지 않은 까닭: 카비어에 게시된 실제 매물이 바뀐다. 잘못 눌러도
+   * 되돌릴 수는 있지만, 그 사이 전체매물에서 그 차가 내려간다.
+   */
+  @Roles(Role.ADMIN)
+  @Patch('shop-items/:id/sold')
+  markSold(@Param('id') id: string, @Body() body: { sold?: boolean }) {
+    const itemId = Number(id);
+    if (!Number.isInteger(itemId) || itemId <= 0) {
+      throw new BadRequestException('매물을 찾을 수 없습니다.');
+    }
+    return this.carvior.markSold(itemId, body?.sold !== false);
+  }
+
+  /** 검차 끝난 차를 매물로 올린다 — 관리자만. 올린 뒤 카비어 검토를 거친다. */
+  @Roles(Role.ADMIN)
+  @Post('shop-items/from-booking')
+  listFromBooking(
+    @Body() body: { bookingId?: number; priceManWon?: number; contact?: string; year?: number; mileage?: number },
+  ) {
+    const bookingId = Number(body?.bookingId);
+    if (!Number.isInteger(bookingId) || bookingId <= 0) {
+      throw new BadRequestException('검차 건을 찾을 수 없습니다.');
+    }
+    const priceManWon = Number(body?.priceManWon);
+    if (!Number.isFinite(priceManWon) || priceManWon <= 0) {
+      throw new BadRequestException('판매가를 적어 주세요.');
+    }
+    const contact = (body?.contact ?? '').trim();
+    if (contact.replace(/\D/g, '').length < 10) {
+      throw new BadRequestException('연락처를 적어 주세요.');
+    }
+    return this.carvior.listFromBooking({
+      bookingId,
+      priceManWon,
+      contact,
+      year: Number(body?.year) > 1900 ? Number(body.year) : undefined,
+      mileage: Number(body?.mileage) > 0 ? Number(body.mileage) : undefined,
+    });
   }
 
   /** 우리 상사로 온 소속 신청 — 전 직원이 본다(누가 들어오려 하는지는 숨길 일이 아니다). */

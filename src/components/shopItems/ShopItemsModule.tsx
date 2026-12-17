@@ -3,6 +3,7 @@ import {
   AlertTriangle, Car, Check, MapPin, Pencil, RefreshCw, Search, ShieldCheck, UserPlus, X,
 } from 'lucide-react';
 import { api } from '../../lib/api';
+import type { Role } from '../../types';
 
 /**
  * 상사매물 — 우리 상사 사람이 carvior.store 에 올린 차와 거기서 신청한 검차.
@@ -144,7 +145,15 @@ function isPast(r: ShopRow) {
   return statusOf(r)?.past === true;
 }
 
-export default function ShopItemsModule() {
+export default function ShopItemsModule({ role }: { role: Role }) {
+  /*
+    매물을 바꾸는 단추는 대표님·사무장님에게만 보인다.
+
+    보는 것과 바꾸는 것은 다르다 — 판매완료·매물 올리기는 carvior.store 에 게시된
+    실제 매물을 건드린다. 서버도 같은 기준으로 다시 본다(화면에서 단추만 숨기는
+    것은 막은 게 아니다).
+  */
+  const canAct = role === 'ADMIN';
   const [data, setData] = useState<ShopItems | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -154,6 +163,10 @@ export default function ShopItemsModule() {
   const [showPast, setShowPast] = useState(false);
   const [applicants, setApplicants] = useState<Applicant[]>([]);
   const [reviewing, setReviewing] = useState<number | null>(null);
+  /** 지금 손대고 있는 줄 — "kind-id" */
+  const [acting, setActing] = useState<string | null>(null);
+  /** 매물로 올리는 중인 검차 건과 적고 있는 값 */
+  const [listing, setListing] = useState<{ row: ShopRow; price: string; contact: string; year: string } | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -189,6 +202,43 @@ export default function ShopItemsModule() {
       setError(e instanceof Error ? e.message : `${name} 처리에 실패했습니다.`);
     } finally {
       setReviewing(null);
+    }
+  };
+
+  /** 판매완료 ↔ 되돌리기. 누른 줄만 잠근다 — 목록 전체가 멈추면 뭘 눌렀는지 모른다. */
+  const toggleSold = async (r: ShopRow) => {
+    const sold = r.status !== 'sold';
+    if (sold && !confirm(`${r.title ?? r.carNumber ?? '이 차'} — 판매완료로 바꿀까요?\n전체매물에서 내려갑니다.`)) return;
+    setActing(`${r.kind}-${r.id}`);
+    try {
+      await api(`/carvior/shop-items/${r.id}/sold`, { method: 'PATCH', body: { sold } });
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '바꾸지 못했습니다.');
+    } finally {
+      setActing(null);
+    }
+  };
+
+  const submitListing = async () => {
+    if (!listing) return;
+    setActing(`booking-${listing.row.id}`);
+    try {
+      await api('/carvior/shop-items/from-booking', {
+        method: 'POST',
+        body: {
+          bookingId: listing.row.id,
+          priceManWon: Number(listing.price),
+          contact: listing.contact,
+          year: listing.year ? Number(listing.year) : undefined,
+        },
+      });
+      setListing(null);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '올리지 못했습니다.');
+    } finally {
+      setActing(null);
     }
   };
 
@@ -415,8 +465,102 @@ export default function ShopItemsModule() {
             <span className="w-24 shrink-0 text-right">가격</span>
             <span className="w-24 shrink-0 text-right">담당자</span>
             <span className="w-16 shrink-0 text-right">등록일</span>
+            {canAct && <span className="w-24 shrink-0 text-right">작업</span>}
           </div>
-          {rows.map(r => <ShopLine key={`${r.kind}-${r.id}`} row={r} />)}
+          {rows.map(r => (
+            <ShopLine
+              key={`${r.kind}-${r.id}`}
+              row={r}
+              canAct={canAct}
+              busy={acting === `${r.kind}-${r.id}`}
+              onSold={() => void toggleSold(r)}
+              onList={() => setListing({ row: r, price: '', contact: r.ownerPhone ?? '', year: r.year ?? '' })}
+            />
+          ))}
+        </div>
+      )}
+
+
+      {/*
+        매물 올리기 — 사람이 적을 것은 판매가와 연락처뿐이다.
+
+        차명·주행·색상·사진은 진단에서 그대로 끌어온다. 상사가 다시 치게 하면 두 곳이
+        어긋나고, 어느 쪽이 맞는지 알 수 없게 된다. 연식은 진단에 없어서 받아 둔다.
+      */}
+      {listing && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+          onClick={() => setListing(null)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-slate-900">매물로 올리기</p>
+                <p className="truncate text-[11px] text-slate-400">
+                  {listing.row.title ?? listing.row.carNumber ?? '검차 건'}
+                </p>
+              </div>
+              <button onClick={() => setListing(null)} className="shrink-0 text-slate-400 hover:text-slate-600">
+                <X size={16} />
+              </button>
+            </div>
+
+            <label className="mb-2 block">
+              <span className="text-[11px] font-semibold text-slate-500">판매가 (만원)</span>
+              <input
+                type="number"
+                value={listing.price}
+                onChange={e => setListing(v => (v ? { ...v, price: e.target.value } : v))}
+                placeholder="3000"
+                className="mt-1 w-full rounded-xl bg-slate-50 px-3 py-2 text-sm outline-none ring-1 ring-slate-200 focus:ring-indigo-400"
+              />
+            </label>
+
+            <label className="mb-2 block">
+              <span className="text-[11px] font-semibold text-slate-500">연락처</span>
+              <input
+                value={listing.contact}
+                onChange={e => setListing(v => (v ? { ...v, contact: e.target.value } : v))}
+                placeholder="010-0000-0000"
+                className="mt-1 w-full rounded-xl bg-slate-50 px-3 py-2 text-sm outline-none ring-1 ring-slate-200 focus:ring-indigo-400"
+              />
+            </label>
+
+            <label className="mb-3 block">
+              <span className="text-[11px] font-semibold text-slate-500">연식 (선택)</span>
+              <input
+                type="number"
+                value={listing.year}
+                onChange={e => setListing(v => (v ? { ...v, year: e.target.value } : v))}
+                placeholder="2022"
+                className="mt-1 w-full rounded-xl bg-slate-50 px-3 py-2 text-sm outline-none ring-1 ring-slate-200 focus:ring-indigo-400"
+              />
+            </label>
+
+            <p className="mb-3 rounded-xl bg-slate-50 px-3 py-2 text-[11px] leading-relaxed text-slate-500">
+              차명·주행·색상·사진은 진단에서 가져옵니다. 올린 뒤 카비어 검토를 거쳐
+              게시되며, 그동안 상사매물에는 <b>검토중</b>으로 보입니다.
+            </p>
+
+            <div className="flex gap-2">
+              <button
+                onClick={() => setListing(null)}
+                className="flex-1 rounded-xl bg-slate-100 px-3 py-2 text-xs font-bold text-slate-500 hover:bg-slate-200"
+              >
+                그만두기
+              </button>
+              <button
+                onClick={() => void submitListing()}
+                disabled={!listing.price || !listing.contact || acting !== null}
+                className="flex-1 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-bold text-white hover:bg-indigo-500 disabled:opacity-40"
+              >
+                {acting ? '올리는 중…' : '매물로 올리기'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -520,7 +664,19 @@ function BizNumberEditor({ current, onSaved }: { current: string; onSaved: () =>
  * 훑는 것이라, 눈이 한 세로줄을 따라가야 빠르다. 사진은 왼쪽에 한 장 — 외관 첫
  * 장만 오고, 없으면 비워 둔다.
  */
-function ShopLine({ row: r }: { row: ShopRow }) {
+function ShopLine({
+  row: r,
+  canAct,
+  busy,
+  onSold,
+  onList,
+}: {
+  row: ShopRow;
+  canAct: boolean;
+  busy: boolean;
+  onSold: () => void;
+  onList: () => void;
+}) {
   const spec = [r.year, r.mileage != null ? `${r.mileage.toLocaleString()}km` : null, r.fuel, r.transmission]
     .filter(Boolean)
     .join(' · ');
@@ -618,6 +774,40 @@ function ShopLine({ row: r }: { row: ShopRow }) {
         {r.ownerName ?? '-'}
       </span>
       <span className="hidden w-16 shrink-0 text-right text-[11px] text-slate-400 lg:block">{shortDate(r.at)}</span>
+
+      {/*
+        단추는 그 줄에 뜻이 있을 때만 둔다.
+
+        매물은 판매완료(되돌리기), 진단 끝난 검차는 매물 올리기. 끝난 줄에 단추를
+        깔면 되돌릴 수 없는 것을 되돌리려다 오류만 본다. 숨기기는 일부러 없다 —
+        전체매물에서 차가 사라지는 일이라 상사에서 누를 자리가 아니다.
+      */}
+      {canAct && (
+        <span className="hidden w-24 shrink-0 justify-end gap-1 lg:flex">
+          {r.kind === 'item' && (r.status === 'active' || r.status === 'pending' || r.status === 'sold') && (
+            <button
+              onClick={onSold}
+              disabled={busy}
+              className={`rounded-lg px-2 py-1 text-[11px] font-bold transition-colors disabled:opacity-40 ${
+                r.status === 'sold'
+                  ? 'bg-slate-100 text-slate-500 hover:bg-slate-200'
+                  : 'bg-slate-700 text-white hover:bg-slate-600'
+              }`}
+            >
+              {busy ? '…' : r.status === 'sold' ? '되돌리기' : '판매완료'}
+            </button>
+          )}
+          {r.kind === 'booking' && r.status === 'COMPLETED' && (
+            <button
+              onClick={onList}
+              disabled={busy}
+              className="rounded-lg bg-indigo-600 px-2 py-1 text-[11px] font-bold text-white transition-colors hover:bg-indigo-500 disabled:opacity-40"
+            >
+              매물로
+            </button>
+          )}
+        </span>
+      )}
     </div>
   );
 }
