@@ -91,13 +91,7 @@ const NAV_GROUPS: {
     icon: Car,
     items: [
       { key: 'vehicle', label: '차량 관리', icon: Car },
-      /*
-        상사매물 — 우리 직원이 카비어에 올린 차. 차량 관리(우리 DB) 바로 아래에 둔다.
-        같은 "차 목록"이라도 한쪽은 우리가 적은 것, 한쪽은 카비어에 올라간 것이라
-        나란히 있어야 어디를 봐야 하는지 헷갈리지 않는다.
-      */
-      { key: 'shopItems', label: '상사매물', icon: Store },
-      // ⚠ 검차는 여기 넣지 않는다 — 갈래 밖 윗자리에 따로 있다(아래 렌더 참고).
+      // ⚠ 검차·상사매물은 여기 넣지 않는다 — 갈래 밖 윗자리에 따로 있다(아래 렌더 참고).
       { key: 'parking', label: '주차장 관리', icon: ParkingSquare },
       { key: 'cleaning', label: '청소 관리', icon: Sparkles },
     ],
@@ -183,7 +177,11 @@ export default function Sidebar({
       q && '검차 관리'.includes(q) && canSee('inspection')
         ? [{ title: '', icon: ScanSearch, items: [{ key: 'inspection' as ModuleKey, label: '검차 관리', icon: ScanSearch }] }]
         : [];
-    return [...home, ...inspection, ...NAV_GROUPS].map(g => ({
+    const shopItems =
+      q && '상사매물'.includes(q) && canSee('shopItems')
+        ? [{ title: '', icon: Store, items: [{ key: 'shopItems' as ModuleKey, label: '상사매물', icon: Store }] }]
+        : [];
+    return [...home, ...inspection, ...shopItems, ...NAV_GROUPS].map(g => ({
       ...g,
       items: g.items.filter(i => canSee(i.key) && (!q || i.label.toLowerCase().includes(q))),
     })).filter(g => g.items.length > 0);
@@ -324,6 +322,35 @@ export default function Sidebar({
               }`}
             >
               평가사 출장
+            </span>
+          </button>
+        )}
+
+        {/*
+          상사매물도 갈래 밖이다 — 검차와 한 몸이라 나란히 둔다.
+
+          '차량 · 시설' 안에 넣어 봤는데, 거기 '차량 관리'(우리가 직접 적는 우리 DB)
+          바로 옆이라 같은 것의 다른 보기처럼 보였다. 이건 **카비어에 올라간 차**다 —
+          직원이 자기 폰으로 올린 것이라 상사 쪽에서 적은 적이 없고, 검차를 맡기면
+          여기로 올라온다. 검차 바로 아래가 제자리다.
+        */}
+        {!searching && canSee('shopItems') && (
+          <button
+            onClick={() => go('shopItems')}
+            className={`mb-3 flex w-full items-center gap-2.5 rounded-lg border px-3 py-2 text-sm transition-colors ${
+              active === 'shopItems'
+                ? 'border-indigo-600 bg-indigo-600 font-semibold text-white'
+                : 'border-indigo-200 bg-indigo-50/60 font-semibold text-indigo-700 hover:bg-indigo-50'
+            }`}
+          >
+            <Store size={16} className={active === 'shopItems' ? 'text-white' : 'text-indigo-500'} />
+            상사매물
+            <span
+              className={`ml-auto text-[10px] font-bold ${
+                active === 'shopItems' ? 'text-indigo-100' : 'text-indigo-400'
+              }`}
+            >
+              우리 직원 차
             </span>
           </button>
         )}

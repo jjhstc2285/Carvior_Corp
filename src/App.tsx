@@ -16,6 +16,7 @@ import { useAutoAwayStatus } from './hooks/useAutoAwayStatus';
 import { api } from './lib/api';
 import dayjs from 'dayjs';
 import type { ModuleKey } from './modules';
+import { withDerived } from './modules';
 import HomeModule from './components/home/HomeModule';
 import NoticeModule from './components/notice/NoticeModule';
 import { GOTO_EVENT } from './lib/goto';
@@ -170,7 +171,8 @@ function AuthedApp({ role }: { role: Role }) {
     옛 세션(이 기능 전에 로그인해 둔 사람)에는 없다 — 없으면 전부 허용한다.
     메뉴가 갑자기 비어 버리면 쓰는 사람은 그걸 고장으로 받아들인다.
   */
-  const tenantModules = user?.tenant?.modules;
+  // 따라 켜지는 것(검차 → 상사매물)은 여기서 더한다 — 세션이 옛 값이어도 바로 뜬다
+  const tenantModules = withDerived(user?.tenant?.modules);
   // 누가 보는지는 서버가 정한다 — 대표 · 사무장 · 테스트 계정
   const blocked =
     (!!tenantModules && !tenantModules.includes(module)) ||
