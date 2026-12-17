@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { ArrowLeft, Check, Paperclip, X } from 'lucide-react';
 import { api, ApiError } from '../../lib/api';
+import { isValidBizNumber } from '../../lib/bizNumber';
 import { alertSuccess } from '../../lib/alert';
 
 interface Props {
@@ -72,9 +73,15 @@ export default function OwnerSignupForm({ onBack }: Props) {
     if (!shopName.trim()) return setError('상사 이름을 입력해 주세요.');
     if (!ownerName.trim()) return setError('대표자 성함을 입력해 주세요.');
     if (!PHONE_PATTERN.test(phone.trim())) return setError('연락처를 숫자와 - 로 입력해 주세요.');
-    // 사업자등록번호는 열 자리다. - 를 넣든 말든 받는다.
-    if (bizNumber.replace(/[^0-9]/g, '').length !== 10) {
-      return setError('사업자등록번호 10자리를 입력해 주세요.');
+    /*
+      사업자등록번호는 **국세청 검증식까지** 본다. - 를 넣든 말든 받는다.
+
+      열 자리만 세면 한 자리 오타가 그대로 통과한다. 이 번호는 나중에 상사를 가리키는
+      열쇠가 돼서(소속 연결·세금계산서), 틀리면 상사는 멀쩡히 열리고 몇 주 뒤에
+      직원분이 카카오로 들어오려다 소속이 안 붙는다. 그때는 아무도 번호를 의심하지 않는다.
+    */
+    if (!isValidBizNumber(bizNumber)) {
+      return setError('사업자등록번호를 다시 확인해 주세요. 사업자등록증에 적힌 열 자리 그대로 넣어 주시면 됩니다.');
     }
     if (!license) return setError('사업자등록증 사본을 첨부해 주세요.');
     if (!EMAIL_PATTERN.test(taxEmail.trim())) {

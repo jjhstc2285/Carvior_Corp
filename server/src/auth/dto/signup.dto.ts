@@ -129,3 +129,22 @@ export class OwnerSignupDto {
   @IsOptional() @IsString() @MaxLength(20, { message: '인원은 20자까지 입력하실 수 있습니다.' }) headcount?: string;
   @IsOptional() @IsString() @MaxLength(500, { message: '남기실 말씀은 500자까지 입력하실 수 있습니다.' }) memo?: string;
 }
+
+/**
+ * 내 신청이 어떻게 됐는지 — 로그인 전에 물어보는 자리.
+ *
+ * 왜 연락처만으로 안 받나. 연락처 하나면 아무 번호나 넣어 보며 남의 상호·지역·진행
+ * 상태를 긁을 수 있다. 사업자등록번호까지 같이 맞아야 내준다 — 둘 다 아는 사람은
+ * 사실상 신청하신 본인뿐이다.
+ */
+export class OwnerSignupStatusDto {
+  @IsString({ message: '연락처를 입력해 주세요.' })
+  @Matches(/^[0-9-]{9,20}$/, { message: '연락처는 숫자와 - 로만 입력해 주세요.' })
+  phone!: string;
+
+  @IsString({ message: '사업자등록번호를 입력해 주세요.' })
+  @Matches(/^[0-9]{3}-?[0-9]{2}-?[0-9]{5}$/, {
+    message: '사업자등록번호를 000-00-00000 형식으로 입력해 주세요.',
+  })
+  bizNumber!: string;
+}

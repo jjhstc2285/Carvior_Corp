@@ -21,6 +21,7 @@ import { ChangePasswordDto, LinkEmployeeDto, LoginDto, SocialLoginDto } from './
 import {
   ApproveOwnerSignupDto,
   OwnerSignupDto,
+  OwnerSignupStatusDto,
   RejectOwnerSignupDto,
   ReviewSignupDto,
   SignupDto,
@@ -114,6 +115,21 @@ export class AuthController {
     @Req() req: Request,
   ) {
     return this.auth.ownerSignup(dto, bizLicense, req.ip ?? '');
+  }
+
+  /**
+   * 내 신청이 어떻게 됐는지 — 로그인 전이라 열어둔다.
+   *
+   * ⚠ GET 이 아니라 POST 다. 사업자등록번호를 주소줄에 실으면 접속 기록·중간 캐시·
+   *   브라우저 방문기록에 그대로 남는다.
+   * ⚠ 경로가 `owner-signup/status` 다. 관리자용은 `owner-signups`(복수) 라서 겹치지
+   *   않는다 — 둘을 같은 말로 맞추면 :id 자리에 'status' 가 들어가 뚫린다.
+   */
+  @Public()
+  @Post('owner-signup/status')
+  @HttpCode(200)
+  ownerSignupStatus(@Body() dto: OwnerSignupStatusDto, @Req() req: Request) {
+    return this.auth.ownerSignupStatus(dto, req.ip ?? '');
   }
 
   /** 들어온 상사 개설 신청 — 관리자만 */

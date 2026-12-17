@@ -20,11 +20,13 @@ import { currentTenantId, isPlatformOperator, requireTenantId, runForTenant } fr
 import { TenantProvisionerService } from '../tenants/tenant-provisioner.service';
 import { TelegramService } from '../telegram/telegram.module';
 import { CarviorService, type CarviorUserLookup } from '../carvior/carvior.module';
+import { digitsOf, isValidBizNumber } from '../common/biz-number';
 import { normalizeCompanyName } from './company-name';
 import type { ChangePasswordDto, LoginDto, SocialLoginDto } from './dto/login.dto';
 import type {
   ApproveOwnerSignupDto,
   OwnerSignupDto,
+  OwnerSignupStatusDto,
   RejectOwnerSignupDto,
   ReviewSignupDto,
   SignupDto,
@@ -306,11 +308,27 @@ export class AuthService {
     // 번호는 숫자만 남겨 둔다. 같은 번호를 010-1234-5678 로도, 01012345678 로도 적는다.
     const phone = dto.phone.replace(/[^0-9]/g, '');
     // 사업자등록번호도 같은 이유로 숫자만 남긴다 — 000-00-00000 과 0000000000 을 같게 본다.
-    const bizNumber = dto.bizNumber.replace(/[^0-9]/g, '');
+    const bizNumber = digitsOf(dto.bizNumber);
+
+    /*
+      열 자리를 세는 것으로는 모자라 **국세청 검증식**까지 본다.
+
+      이 번호는 나중에 상사를 가리키는 열쇠가 된다(Tenant.carviorBizNumber ↔ carvior
+      User.businessNumber). 한 자리가 틀려도 상사는 멀쩡히 열리고, 몇 주 뒤 직원분이
+      카카오로 들어오려다 소속이 안 붙는다 — 그때는 아무도 번호 오타를 의심하지 않는다.
+      적는 자리에서 잡는 수밖에 없다.
+    */
+    if (!isValidBizNumber(bizNumber)) {
+      throw new BadRequestException(
+        '사업자등록번호를 다시 확인해 주세요. 열 자리가 맞지 않습니다 — 사업자등록증에 적힌 번호 그대로 입력해 주세요.',
+      );
+    }
 
     // 상사 개설 신청은 상사가 아직 없을 때 들어온다 — 상사 DB 가 아니라 명단 DB 에 쌓는다.
     const pending = await this.control.ownerSignupRequest.findFirst({
-      where: { phone, status: SignupStatus.PENDING },
+      // 번호를 바꿔 다시 넣는 것까지 막는다 — 전화번호만 보면 같은 상사가 두 줄이 되고,
+      // 운영자는 어느 쪽이 진짜인지 모른 채 둘 다 열어 볼 수밖에 없다.
+      where: { status: SignupStatus.PENDING, OR: [{ phone }, { bizNumber }] },
       select: { id: true },
     });
     // 두 번 눌렀다고 두 번 쌓지 않는다. 어차피 전화 한 번이면 될 일이다.
@@ -374,18 +392,75 @@ export class AuthService {
    * 막아서 얻는 것보다 잃는 게 크다. 그 경우에도 중복 차단은 그대로 돈다.
    */
   private async guardOwnerSignupRate(ip: string) {
-    const PER_HOUR = 5;
-    const key = `owner-signup:ip:${ip || 'unknown'}`;
+    await this.guardRate('owner-signup', ip, 5, '신청이 너무 잦습니다. 잠시 후 다시 시도해 주세요.');
+  }
+
+  /**
+   * 한 아이피가 한 시간에 몇 번까지 — 로그인 전에 열어 둔 자리를 세는 공통 자물쇠.
+   *
+   * 레디스가 죽으면 세지 못하는데, 그렇다고 신청을 막지는 않는다. 못 세는 것보다
+   * 신청하러 온 대표님이 못 들어오는 쪽이 비싸다.
+   */
+  private async guardRate(bucket: string, ip: string, perHour: number, message: string) {
+    const key = `${bucket}:ip:${ip || 'unknown'}`;
     try {
       const n = await this.redis.client.incr(key);
       if (n === 1) await this.redis.client.expire(key, 3600);
-      if (n > PER_HOUR) {
-        throw new BadRequestException('신청이 너무 잦습니다. 잠시 후 다시 시도해 주세요.');
-      }
+      if (n > perHour) throw new BadRequestException(message);
     } catch (e) {
       if (e instanceof BadRequestException) throw e;
       // 레디스 문제는 신청을 막을 이유가 아니다.
     }
+  }
+
+  /**
+   * 내 신청이 어떻게 됐는지 — 로그인 전에 본인이 물어보는 자리.
+   *
+   * 없으면 신청하고 나서 **깜깜하다.** 접수 알림 한 번을 보고 끝이고, 며칠 뒤에
+   * 궁금해져도 확인할 길이 없어서 전화를 거는 수밖에 없다. 반려된 경우는 더 나쁘다 —
+   * 반려 사유는 DB 에만 적히고 신청하신 분은 영영 모른 채 기다린다.
+   *
+   * ⚠ 연락처 + 사업자등록번호가 **둘 다** 맞아야 내준다. 연락처 하나면 아무 번호나
+   *   넣어 보며 남의 상호·지역·진행 상태를 긁을 수 있다.
+   * ⚠ 사업자등록증·세금계산서 이메일·메모는 내보내지 않는다. 본인 확인이 두 값뿐이라
+   *   그 이상을 돌려주면 확인 강도에 비해 내주는 것이 많아진다.
+   */
+  async ownerSignupStatus(dto: OwnerSignupStatusDto, ip: string) {
+    await this.guardRate('owner-signup-status', ip, 20, '조회가 너무 잦습니다. 잠시 후 다시 시도해 주세요.');
+
+    const phone = digitsOf(dto.phone);
+    const bizNumber = digitsOf(dto.bizNumber);
+
+    const row = await this.control.ownerSignupRequest.findFirst({
+      where: { phone, bizNumber },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        shopName: true,
+        ownerName: true,
+        status: true,
+        reviewNote: true,
+        reviewedAt: true,
+        createdAt: true,
+        tenantId: true,
+      },
+    });
+
+    if (!row) {
+      throw new NotFoundException(
+        '그 연락처와 사업자등록번호로 들어온 신청이 없습니다. 적으신 번호를 다시 확인해 주시거나 070-4138-2017 로 전화 주세요.',
+      );
+    }
+
+    return {
+      shopName: row.shopName,
+      ownerName: row.ownerName,
+      status: row.status,
+      // 열렸는지는 상사 번호가 적혔는지로 본다 — 승인 도중에 끊기면 상태만 바뀌어 있을 수 있다.
+      opened: row.tenantId != null,
+      reviewNote: row.status === SignupStatus.REJECTED ? (row.reviewNote ?? null) : null,
+      reviewedAt: row.reviewedAt,
+      createdAt: row.createdAt,
+    };
   }
 
   /**

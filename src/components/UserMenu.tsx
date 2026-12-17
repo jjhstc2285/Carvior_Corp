@@ -1,10 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
-import { Building2, ChevronDown, KeyRound, LogOut } from 'lucide-react';
+import { Building2, ChevronDown, HelpCircle, KeyRound, LogOut } from 'lucide-react';
 import { useAuth } from '../authStore';
 import type { AuthProvider } from '../lib/auth';
 import ChangePasswordModal from './auth/ChangePasswordModal';
 import PushToggle from './PushToggle';
 import BrandingSettings from './BrandingSettings';
+import GuideModal from './guide/GuideModal';
+
+/**
+ * 이용 안내를 한 번 본 사람.
+ *
+ * 사람마다 따로 센다 — 한 상사에서 대표님이 보셨다고 직원분이 본 것은 아니다.
+ */
+const GUIDE_SEEN_KEY = 'carvior-biz-guide-seen';
 
 const PROVIDER_LABEL: Record<AuthProvider, string> = {
   KAKAO: '카카오',
@@ -17,7 +25,30 @@ export default function UserMenu() {
   const [open, setOpen] = useState(false);
   const [pwOpen, setPwOpen] = useState(false);
   const [brandOpen, setBrandOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
+
+  /*
+    처음 들어오신 분께는 저절로 한 번 연다.
+
+    메뉴 안에만 두면 정작 필요한 사람이 못 찾는다 — 상사를 막 열어 드린 대표님은
+    직원 0명에 자료도 빈 화면을 받으시는데, 거기서 "내 이름을 눌러 보자" 는 생각이
+    나지 않는다. 그 한 번이 전화 한 통을 줄인다.
+
+    localStorage 를 못 쓰는 환경(사생활 보호 모드)에서는 조용히 넘어간다 — 안내를
+    못 띄우는 것이 로그인을 막을 이유는 아니다.
+  */
+  useEffect(() => {
+    if (!user) return;
+    const key = `${GUIDE_SEEN_KEY}:${user.id}`;
+    try {
+      if (localStorage.getItem(key)) return;
+      localStorage.setItem(key, '1');
+    } catch {
+      return;
+    }
+    setGuideOpen(true);
+  }, [user]);
 
   // 바깥 클릭·ESC로 닫기
   useEffect(() => {
@@ -80,6 +111,12 @@ export default function UserMenu() {
               <Building2 size={15} /> 상사 설정
             </button>
           )}
+          <button
+            onClick={() => { setOpen(false); setGuideOpen(true); }}
+            className="flex w-full items-center gap-2 px-3.5 py-2.5 text-sm font-medium text-slate-600 hover:bg-slate-50"
+          >
+            <HelpCircle size={15} /> 이용 안내
+          </button>
           {/*
             카카오·네이버로만 들어오는 사람에게는 안 보인다 — 그쪽 계정에는 비밀번호가
             없어서, 눌러 봐야 "비밀번호를 쓰지 않는 계정입니다"만 나온다.
@@ -103,6 +140,7 @@ export default function UserMenu() {
 
       {pwOpen && <ChangePasswordModal onClose={() => setPwOpen(false)} />}
       {brandOpen && <BrandingSettings onClose={() => setBrandOpen(false)} />}
+      {guideOpen && <GuideModal role={user.role} onClose={() => setGuideOpen(false)} />}
     </div>
   );
 }

@@ -5,6 +5,7 @@ import { loginWithPassword } from '../../lib/auth';
 import { ApiError } from '../../lib/api';
 import { alertInfo } from '../../lib/alert';
 import OwnerSignupForm from './OwnerSignupForm';
+import OwnerSignupStatus from './OwnerSignupStatus';
 import SignupForm from './SignupForm';
 import { AppleMark, GoogleMark, KakaoMark, NaverMark } from './BrandMarks';
 
@@ -47,7 +48,7 @@ const TABS: { key: Tab; label: string; Icon: typeof Building2 }[] = [
 export default function LoginPage() {
   const { login } = useAuth();
   const [tab, setTab] = useState<Tab>('owner');
-  const [mode, setMode] = useState<'login' | 'signup' | 'ownerSignup'>('login');
+  const [mode, setMode] = useState<'login' | 'signup' | 'ownerSignup' | 'ownerStatus'>('login');
 
   const [loginId, setLoginId] = useState(readSavedId);
   const [password, setPassword] = useState('');
@@ -107,6 +108,8 @@ export default function LoginPage() {
           <SignupForm onBack={() => setMode('login')} />
         ) : mode === 'ownerSignup' ? (
           <OwnerSignupForm onBack={() => setMode('login')} />
+        ) : mode === 'ownerStatus' ? (
+          <OwnerSignupStatus onBack={() => setMode('login')} />
         ) : (
           <>
             {/* 탭 — 누구로 들어오는가 */}
@@ -222,7 +225,12 @@ export default function LoginPage() {
               </button>
             </div>
 
-            <SignupCta tab={tab} onOwner={() => setMode('ownerSignup')} onStaff={() => setMode('signup')} />
+            <SignupCta
+              tab={tab}
+              onOwner={() => setMode('ownerSignup')}
+              onStaff={() => setMode('signup')}
+              onOwnerStatus={() => setMode('ownerStatus')}
+            />
           </>
         )}
 
@@ -238,7 +246,17 @@ export default function LoginPage() {
  * 사무장님에게는 단추를 주지 않는다. 사무장 계정은 대표님이 만들어 주시는 것이지
  * 스스로 신청하는 게 아니라서, 누를 것을 두면 눌러 보고 막힌다.
  */
-function SignupCta({ tab, onOwner, onStaff }: { tab: Tab; onOwner: () => void; onStaff: () => void }) {
+function SignupCta({
+  tab,
+  onOwner,
+  onStaff,
+  onOwnerStatus,
+}: {
+  tab: Tab;
+  onOwner: () => void;
+  onStaff: () => void;
+  onOwnerStatus: () => void;
+}) {
   const OUTLINE =
     'mt-4 flex h-12 w-full items-center justify-center rounded-xl border border-violet-200 bg-violet-50/60 ' +
     'text-[14px] font-bold text-violet-700 transition hover:border-violet-300 hover:bg-violet-50';
@@ -265,8 +283,23 @@ function SignupCta({ tab, onOwner, onStaff }: { tab: Tab; onOwner: () => void; o
         <button onClick={onOwner} className={OUTLINE}>
           대표자 회원가입
         </button>
+        {/*
+          이미 신청하신 분을 위한 길.
+
+          없을 때는 신청하고 나면 깜깜했다 — "접수됐습니다" 를 한 번 보고 끝이라,
+          사흘 뒤 궁금해지면 전화를 거는 수밖에 없었다. 반려된 경우는 사유가 DB 에만
+          적혀서 영영 모른 채 기다리셨다.
+        */}
         <p className="mt-3 text-center text-[12px] leading-relaxed text-slate-400">
           확인 전화를 드린 뒤 상사를 열어 드립니다.
+          <br />
+          이미 신청하셨다면{' '}
+          <button
+            onClick={onOwnerStatus}
+            className="font-bold text-violet-600 underline-offset-2 hover:underline"
+          >
+            신청 상태 확인
+          </button>
         </p>
       </>
     );
